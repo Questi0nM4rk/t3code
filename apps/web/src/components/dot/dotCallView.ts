@@ -8,8 +8,8 @@ export interface DotCaption {
 
 export interface DotCallView {
   readonly captions: ReadonlyArray<DotCaption>;
-  /** The spoken request the Dot thread is working on, between relay start and done. */
-  readonly working: string | null;
+  /** Spoken requests the Dot thread works on, by relay call, oldest first. */
+  readonly working: ReadonlyArray<{ readonly callId: string; readonly text: string }>;
   readonly closed: boolean;
   readonly closedReason: string | null;
 }
@@ -18,7 +18,7 @@ const MAX_CAPTIONS = 4;
 
 export const EMPTY_DOT_CALL_VIEW: DotCallView = {
   captions: [],
-  working: null,
+  working: [],
   closed: false,
   closedReason: null,
 };
@@ -55,10 +55,16 @@ export function reduceDotCallView(view: DotCallView, event: DotCallEvent): DotCa
         })),
       };
     case "relay.started":
-      return { ...view, working: event.text };
+      return {
+        ...view,
+        working: [
+          ...view.working.filter((relay) => relay.callId !== event.callId),
+          { callId: event.callId, text: event.text },
+        ],
+      };
     case "relay.done":
-      return { ...view, working: null };
+      return { ...view, working: view.working.filter((relay) => relay.callId !== event.callId) };
     case "closed":
-      return { ...view, working: null, closed: true, closedReason: event.reason };
+      return { ...view, working: [], closed: true, closedReason: event.reason };
   }
 }

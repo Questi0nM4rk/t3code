@@ -53,17 +53,26 @@ describe("reduceDotCallView", () => {
   });
 
   it("is working between relay start and done", () => {
-    const started = play([{ type: "relay.started", text: "Status?", effort: "low" }]);
-    expect(started.working).toBe("Status?");
-    expect(reduceDotCallView(started, { type: "relay.done" }).working).toBeNull();
+    const started = play([{ type: "relay.started", callId: "a", text: "Status?", effort: "low" }]);
+    expect(started.working).toEqual([{ callId: "a", text: "Status?" }]);
+    expect(reduceDotCallView(started, { type: "relay.done", callId: "a" }).working).toEqual([]);
+  });
+
+  it("keeps working while an overlapping relay is still running", () => {
+    const view = play([
+      { type: "relay.started", callId: "a", text: "Status?", effort: "low" },
+      { type: "relay.started", callId: "b", text: "And hook-kit?", effort: "low" },
+      { type: "relay.done", callId: "b" },
+    ]);
+    expect(view.working).toEqual([{ callId: "a", text: "Status?" }]);
   });
 
   it("stops working and keeps the reason when the call closes", () => {
     const view = play([
-      { type: "relay.started", text: "Status?", effort: "low" },
+      { type: "relay.started", callId: "a", text: "Status?", effort: "low" },
       { type: "closed", reason: "transport closed" },
     ]);
-    expect(view).toMatchObject({ working: null, closed: true, closedReason: "transport closed" });
+    expect(view).toMatchObject({ working: [], closed: true, closedReason: "transport closed" });
   });
 
   it("keeps only the latest captions", () => {

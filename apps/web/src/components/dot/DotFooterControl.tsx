@@ -17,6 +17,7 @@ function DotOrbLive() {
 
 function DotCallCaptions(props: { readonly view: DotCallView }) {
   const last = props.view.captions.at(-1);
+  const working = props.view.working.at(-1);
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-0.5 text-xs" aria-live="polite">
       {last === undefined ? null : (
@@ -24,10 +25,10 @@ function DotCallCaptions(props: { readonly view: DotCallView }) {
           {last.text}
         </p>
       )}
-      {props.view.working === null ? null : (
+      {working === undefined ? null : (
         <p className="truncate text-muted-foreground">
           <T>
-            Working on: <Var>{props.view.working}</Var>
+            Working on: <Var>{working.text}</Var>
           </T>
         </p>
       )}

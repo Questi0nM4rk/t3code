@@ -20,7 +20,6 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -40,7 +39,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import { withCodexAppServerClient } from "../provider/CodexProvider.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import { agentsFileToWrite } from "./dotAgentsFile.ts";
-import { makeDotCalls } from "./DotCalls.ts";
+import { makeDotCalls, runCallSetup, trackRelay } from "./DotCalls.ts";
 import {
   DOT_RELAY_INSTRUCTIONS,
   DOT_RELAY_TOOL,
@@ -54,7 +53,6 @@ import {
   voiceInstructions,
 } from "./dotRelay.ts";
 
-const SDP_ANSWER_TIMEOUT = "30 seconds";
 const RELAY_RUN_TIMEOUT_MS = 15 * 60_000;
 const REALTIME_STOP_TIMEOUT = "3 seconds";
 
@@ -207,10 +205,24 @@ const make = Effect.gen(function* () {
     return bootstrapped.project.id;
   });
 
+  const dotThreadOf = (projectId: ProjectId) =>
+    threads
+      .listProjectThreads({ projectId, includeSubagents: false })
+      .pipe(Effect.map((listed) => listed.at(0)?.id));
+
+  /** The one thread that takes voice calls, or undefined before the Dot exists. */
+  const canonicalDotThread = projects.getByWorkspaceRoot(workspaceRoot).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.undefined,
+        onSome: (project) => dotThreadOf(project.id),
+      }),
+    ),
+  );
+
   const ensureThread = Effect.fn("DotService.ensureThread")(function* (projectId: ProjectId) {
-    const listed = yield* threads.listProjectThreads({ projectId, includeSubagents: false });
-    const existing = listed.at(0);
-    if (existing !== undefined) return existing.id;
+    const existing = yield* dotThreadOf(projectId);
+    if (existing !== undefined) return existing;
     const modelSelection = yield* dotModelSelection;
     const id = yield* random.uuidV4();
     const launched = yield* launcher.launch({
@@ -268,6 +280,9 @@ const make = Effect.gen(function* () {
   });
 
   const startCall = Effect.fn("DotService.startCall")(function* (input: DotCallStartInput) {
+    // A call speaks into the thread it names, so only the Dot's thread, which reads back first, may.
+    const dotThreadId = yield* canonicalDotThread.pipe(Effect.mapError(setupFailed));
+    if (dotThreadId !== input.threadId) return yield* new DotError({ reason: "not-dot-thread" });
     const records = yield* threads
       .getThreadRecords(input.threadId, ["messages"])
       .pipe(Effect.mapError(setupFailed));
@@ -283,17 +298,38 @@ const make = Effect.gen(function* () {
     const sessionId = DotCallSessionId.make(yield* random.uuidV4());
     const scope = yield* Scope.make();
     const events = yield* Queue.unbounded<DotCallEvent, Cause.Done>();
-    yield* Scope.addFinalizer(scope, Queue.end(events));
     const emit = (event: DotCallEvent) => Queue.offer(events, event).pipe(Effect.asVoid);
+    let closedReason: string | null = null;
+    // However the call ends, the client hears `closed` last and then the stream ends.
+    yield* Scope.addFinalizer(scope, Queue.end(events));
+    yield* Scope.addFinalizer(
+      scope,
+      Effect.suspend(() => emit({ type: "closed", reason: closedReason })),
+    );
     // A handler runs inside the call's own scope, so it ends the call from outside it.
-    const endCall = Effect.forkDetach(calls.stop(sessionId)).pipe(Effect.asVoid);
+    const endCall = (reason: string | null) =>
+      Effect.sync(() => {
+        closedReason ??= reason;
+      }).pipe(Effect.andThen(Effect.forkDetach(calls.stop(sessionId))), Effect.asVoid);
+    yield* Scope.addFinalizer(scope, Effect.logInfo("Dot call ended", { sessionId }));
+    yield* calls.begin({ sessionId, scope, events });
+    yield* Effect.logInfo("Dot call started", { sessionId });
 
-    const sdp = yield* Effect.gen(function* () {
+    const setup = Effect.gen(function* () {
       const { client } = yield* withCodexAppServerClient({ ...launch, cwd: workspaceRoot }).pipe(
         Scope.provide(scope),
       );
+      // Codex exiting without a close notification still ends the call.
+      yield* client.awaitTermination.pipe(
+        Effect.catch(() => endCall("Codex stopped.")),
+        Effect.forkIn(scope),
+      );
       const answer = yield* Deferred.make<string, DotError>();
-      let voiceThreadId: string | undefined;
+      // A newer call or a stop closes this scope mid-setup; the setup then ends at once.
+      yield* Scope.addFinalizer(
+        scope,
+        Deferred.fail(answer, new DotError({ reason: "call-ended" })),
+      );
 
       yield* client.handleServerNotification("thread/realtime/sdp", (payload) =>
         Deferred.succeed(answer, payload.sdp).pipe(Effect.asVoid),
@@ -302,13 +338,10 @@ const make = Effect.gen(function* () {
         Deferred.fail(
           answer,
           new DotError({ reason: "refused", codexMessage: payload.message }),
-        ).pipe(
-          Effect.andThen(emit({ type: "closed", reason: payload.message })),
-          Effect.andThen(endCall),
-        ),
+        ).pipe(Effect.andThen(endCall(payload.message))),
       );
       yield* client.handleServerNotification("thread/realtime/closed", (payload) =>
-        emit({ type: "closed", reason: payload.reason ?? null }).pipe(Effect.andThen(endCall)),
+        endCall(payload.reason ?? null),
       );
       yield* client.handleServerNotification("thread/realtime/transcript/delta", (payload) =>
         payload.role === "user" || payload.role === "assistant"
@@ -320,32 +353,37 @@ const make = Effect.gen(function* () {
           ? emit({ type: "transcript.done", role: payload.role, text: payload.text })
           : Effect.void,
       );
-      yield* client.handleServerRequest("item/tool/call", (payload) =>
-        Effect.gen(function* () {
-          if (payload.tool !== DOT_RELAY_TOOL.name) {
-            return {
-              success: false,
-              contentItems: [{ type: "inputText" as const, text: `Unknown tool ${payload.tool}.` }],
-            };
-          }
-          const parsed = parseRelayRequest(payload.arguments);
-          if (!parsed.ok) {
-            return {
-              success: false,
-              contentItems: [{ type: "inputText" as const, text: parsed.error }],
-            };
-          }
-          yield* emit({ type: "relay.started", ...parsed.request });
-          // A failure is said back as text, so the call survives it.
-          const text = yield* relay({
+      yield* client.handleServerRequest("item/tool/call", (payload) => {
+        if (payload.tool !== DOT_RELAY_TOOL.name) {
+          return Effect.succeed({
+            success: false,
+            contentItems: [{ type: "inputText" as const, text: `Unknown tool ${payload.tool}.` }],
+          });
+        }
+        const parsed = parseRelayRequest(payload.arguments);
+        if (!parsed.ok) {
+          return Effect.succeed({
+            success: false,
+            contentItems: [{ type: "inputText" as const, text: parsed.error }],
+          });
+        }
+        // A failure is said back as text, so the call survives it.
+        return trackRelay(
+          emit,
+          payload.callId,
+          parsed.request,
+          relay({
             threadId: input.threadId,
             request: parsed.request,
             requestKey: `${sessionId}:${payload.callId}`,
-          }).pipe(Effect.catch((error) => Effect.succeed(error.message)));
-          yield* emit({ type: "relay.done" });
-          return { success: true, contentItems: [{ type: "inputText" as const, text }] };
-        }),
-      );
+          }).pipe(Effect.catch((error) => Effect.succeed(error.message))),
+        ).pipe(
+          Effect.map((text) => ({
+            success: true,
+            contentItems: [{ type: "inputText" as const, text }],
+          })),
+        );
+      });
 
       const started = yield* client.raw
         .request("thread/start", {
@@ -357,8 +395,7 @@ const make = Effect.gen(function* () {
           dynamicTools: [DOT_RELAY_TOOL],
         })
         .pipe(Effect.flatMap(decodeStartedThread));
-      voiceThreadId = started.thread.id;
-      const realtimeThreadId = voiceThreadId;
+      const realtimeThreadId = started.thread.id;
       // Added after the process, so it runs first and Codex hears the stop before it is killed.
       yield* Scope.addFinalizer(
         scope,
@@ -396,21 +433,16 @@ const make = Effect.gen(function* () {
         );
       }).pipe(Effect.ignore, Effect.forkIn(scope));
 
-      return yield* Deferred.await(answer).pipe(
-        Effect.timeoutOrElse({
-          duration: SDP_ANSWER_TIMEOUT,
-          orElse: () => Effect.fail(new DotError({ reason: "no-answer" })),
-        }),
-      );
+      return yield* Deferred.await(answer);
     }).pipe(
       Effect.mapError((cause) =>
         isDotError(cause) ? cause : new DotError({ reason: "refused", cause }),
       ),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-      Effect.onError(() => Scope.close(scope, Exit.void)),
     );
-
-    yield* calls.replace({ sessionId, scope, events });
+    const sdp = yield* runCallSetup(setup, calls.stop(sessionId));
+    // A newer start took the slot during this setup and already closed this attempt.
+    if (calls.get(sessionId) === undefined) return yield* new DotError({ reason: "call-ended" });
     return { sessionId, sdp } satisfies DotCallStartResult;
   });
 

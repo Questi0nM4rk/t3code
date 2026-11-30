@@ -49,16 +49,24 @@ export const DotCallEvent = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("relay.started"),
+    callId: Schema.String,
     text: Schema.String,
     effort: DotRelayEffort,
   }),
-  Schema.Struct({ type: Schema.Literal("relay.done") }),
+  Schema.Struct({ type: Schema.Literal("relay.done"), callId: Schema.String }),
   Schema.Struct({ type: Schema.Literal("closed"), reason: Schema.NullOr(Schema.String) }),
 ]);
 export type DotCallEvent = typeof DotCallEvent.Type;
 
 export class DotError extends Schema.TaggedError<DotError>()("DotError", {
-  reason: Schema.Literals(["codex-unavailable", "setup", "no-answer", "refused", "call-ended"]),
+  reason: Schema.Literals([
+    "codex-unavailable",
+    "setup",
+    "no-answer",
+    "refused",
+    "call-ended",
+    "not-dot-thread",
+  ]),
   /** Codex's own words when it refused the call. */
   codexMessage: Schema.optional(Schema.String),
   cause: Schema.optional(Schema.Defect()),
@@ -77,6 +85,8 @@ export class DotError extends Schema.TaggedError<DotError>()("DotError", {
           : `Codex refused the voice call: ${this.codexMessage}`;
       case "call-ended":
         return "This voice call has ended.";
+      case "not-dot-thread":
+        return "Only the Dot's thread takes voice calls.";
     }
   }
 }
