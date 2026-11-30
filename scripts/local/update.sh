@@ -70,7 +70,9 @@ scripts/local/heavy.sh vp test run \
   apps/server/src/dot/dotAgentsFile.test.ts \
   apps/server/src/dot/DotCalls.test.ts \
   apps/web/src/components/dot/dotCallView.test.ts \
-  apps/web/src/components/dot/dotCallAttempt.test.ts
+  apps/web/src/components/dot/dotCallAttempt.test.ts \
+  apps/web/src/components/dot/dotOrbState.test.ts \
+  apps/web/src/dot-orb/orbLook.test.ts
 scripts/local/heavy.sh vp run build:desktop
 vp env exec -- node apps/server/dist/bin.mjs --version
 vp env exec -- node apps/desktop/scripts/build-browser-secret.mjs

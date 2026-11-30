@@ -19,8 +19,11 @@ interface DotCallState {
   readonly environmentId: EnvironmentId | null;
   readonly sessionId: DotCallSessionId | null;
   readonly muted: boolean;
-  /** 0 to 1; changes only while someone speaks, so the dot repaints only then. */
-  readonly level: number;
+  /** Whether the microphone sends audio now: unmuted, or right Shift held. */
+  readonly micOpen: boolean;
+  /** The Dot's voice and the owner's microphone, 0 to 1; they change only while someone speaks. */
+  readonly voiceLevel: number;
+  readonly micLevel: number;
 }
 
 const IDLE: DotCallState = {
@@ -28,7 +31,9 @@ const IDLE: DotCallState = {
   environmentId: null,
   sessionId: null,
   muted: false,
-  level: 0,
+  micOpen: false,
+  voiceLevel: 0,
+  micLevel: 0,
 };
 
 export const useDotCallStore = create<DotCallState>(() => IDLE);
@@ -98,38 +103,50 @@ function waitForConnected(pc: RTCPeerConnection): Promise<boolean> {
   });
 }
 
-/** Samples the call's loudness at a low rate; animates frame by frame only while someone speaks. */
-function startLevelMeter(analyser: AnalyserNode): () => void {
-  const samples = new Float32Array(analyser.fftSize);
+interface DotCallMeters {
+  readonly voice: AnalyserNode;
+  readonly mic: AnalyserNode;
+}
+
+const toLevel = (rms: number) => (rms < SPEECH_RMS ? 0 : Math.min(1, Math.round(rms * 40) / 10));
+
+/** Samples both voices at a low rate; follows them frame by frame only while someone speaks. */
+function startLevelMeter(meters: DotCallMeters): () => void {
+  const samples = new Float32Array(meters.voice.fftSize);
   let frame: number | null = null;
-  const read = () => {
+  const read = (analyser: AnalyserNode) => {
     analyser.getFloatTimeDomainData(samples);
     let sum = 0;
     for (const sample of samples) sum += sample * sample;
-    return Math.sqrt(sum / samples.length);
+    return toLevel(Math.sqrt(sum / samples.length));
   };
-  const publish = (rms: number) => {
-    const level = rms < SPEECH_RMS ? 0 : Math.min(1, Math.round(rms * 40) / 10);
-    if (useDotCallStore.getState().level !== level) useDotCallStore.setState({ level });
+  const publish = () => {
+    const voiceLevel = read(meters.voice);
+    const micLevel = read(meters.mic);
+    const state = useDotCallStore.getState();
+    if (state.voiceLevel !== voiceLevel || state.micLevel !== micLevel) {
+      useDotCallStore.setState({ voiceLevel, micLevel });
+    }
+    return voiceLevel > 0 || micLevel > 0;
   };
   const animate = () => {
-    const rms = read();
-    publish(rms);
-    frame = rms < SPEECH_RMS ? null : requestAnimationFrame(animate);
+    frame = publish() ? requestAnimationFrame(animate) : null;
   };
   const sampler = setInterval(() => {
-    if (frame === null && read() >= SPEECH_RMS) frame = requestAnimationFrame(animate);
+    if (frame === null && publish()) frame = requestAnimationFrame(animate);
   }, LEVEL_SAMPLE_MS);
   return () => {
     clearInterval(sampler);
     if (frame !== null) cancelAnimationFrame(frame);
-    useDotCallStore.setState({ level: 0 });
+    useDotCallStore.setState({ voiceLevel: 0, micLevel: 0 });
   };
 }
 
 function applyMicrophone() {
   if (active === null) return;
-  active.mic.enabled = !useDotCallStore.getState().muted || active.talkHeld;
+  const micOpen = !useDotCallStore.getState().muted || active.talkHeld;
+  active.mic.enabled = micOpen;
+  useDotCallStore.setState({ micOpen });
 }
 
 function releaseCall(call: ActiveCall) {
@@ -195,14 +212,18 @@ async function startDotCall(environmentId: EnvironmentId): Promise<void> {
   const audio = new Audio();
   audio.autoplay = true;
   const audioContext = new AudioContext();
-  const analyser = audioContext.createAnalyser();
-  analyser.fftSize = 512;
-  audioContext.createMediaStreamSource(micStream).connect(analyser);
+  const meters: DotCallMeters = {
+    voice: audioContext.createAnalyser(),
+    mic: audioContext.createAnalyser(),
+  };
+  meters.voice.fftSize = 512;
+  meters.mic.fftSize = 512;
+  audioContext.createMediaStreamSource(micStream).connect(meters.mic);
   pc.ontrack = (event) => {
     const remote = event.streams[0];
     if (remote === undefined) return;
     audio.srcObject = remote;
-    audioContext.createMediaStreamSource(remote).connect(analyser);
+    audioContext.createMediaStreamSource(remote).connect(meters.voice);
   };
   pc.addTrack(mic, micStream);
   pc.createDataChannel("oai-events");
@@ -211,7 +232,7 @@ async function startDotCall(environmentId: EnvironmentId): Promise<void> {
     mic,
     audio,
     audioContext,
-    stopLevel: startLevelMeter(analyser),
+    stopLevel: startLevelMeter(meters),
     unsubscribe: () => {},
     talkHeld: false,
   };

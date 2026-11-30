@@ -2,17 +2,42 @@ import { PhoneOffIcon } from "lucide-react";
 import { T, useGT, Var } from "gt-react";
 import { useEffect } from "react";
 
+import { DotOrb, generateOrbLook } from "../../dot-orb";
 import { dotCallView } from "../../state/dot";
+import { useProjects, useServerConfigs, useThreadShells } from "../../state/entities";
+import { usePrimaryEnvironmentId } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { hangUpDotCall, setDotTalkHeld, toggleDotCall, useDotCallStore } from "./dotCall";
 import type { DotCallView } from "./dotCallView";
-import { DotOrb } from "./DotOrb";
+import { dotOrbState, findDotThreadId, orbSeed } from "./dotOrbState";
 
-function DotOrbLive() {
-  const level = useDotCallStore((state) => state.level);
-  return <DotOrb level={level} />;
+const DOT_ORB_SIZE = 32;
+
+/** The orb on its own, so level changes and thread updates re-render only it. */
+function DotOrbLive(props: { readonly relaying: boolean }) {
+  const call = useDotCallStore();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const serverConfigs = useServerConfigs();
+  const projects = useProjects();
+  const threads = useThreadShells();
+  const environmentId = call.environmentId ?? primaryEnvironmentId;
+  const dotThreadId = findDotThreadId({
+    environmentId,
+    dotWorkspaceRoot:
+      environmentId === null ? undefined : serverConfigs.get(environmentId)?.dotWorkspaceRoot,
+    projects,
+    threads,
+  });
+  // One look per Dot thread; before the Dot exists it uses a fixed seed.
+  const look = generateOrbLook(orbSeed(dotThreadId ?? "dot"));
+  const { state, level } = dotOrbState({ ...call, relaying: props.relaying });
+  return (
+    <span data-orb-state={state} data-testid="dot-orb">
+      <DotOrb look={look} state={state} level={level} size={DOT_ORB_SIZE} />
+    </span>
+  );
 }
 
 function DotCallCaptions(props: { readonly view: DotCallView }) {
@@ -79,21 +104,14 @@ export function DotFooterControl() {
   return (
     <div className="flex items-center gap-2 px-2" data-testid="dot-footer">
       <Button
-        size="icon-sm"
+        size="icon-lg"
         variant="ghost"
         aria-label={label}
         title={label}
         aria-pressed={live ? !muted : undefined}
         onClick={() => toggleDotCall()}
       >
-        <span
-          className={cn(
-            "flex size-4 items-center justify-center",
-            live && !muted ? "text-primary" : "text-muted-foreground",
-          )}
-        >
-          <DotOrbLive />
-        </span>
+        <DotOrbLive relaying={(view?.working.length ?? 0) > 0} />
       </Button>
       {phase === "idle" ? null : view === null ? (
         <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{label}</p>
