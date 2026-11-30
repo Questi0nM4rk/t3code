@@ -1,0 +1,94 @@
+import { useGT } from "gt-react";
+import { useEffect, useState } from "react";
+
+import { Button } from "~/components/ui/button";
+import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
+import { DotOrb } from "./DotOrb";
+import { simulatedVoiceLevel, type OrbState } from "./orbGeometry";
+import type { OrbLook } from "./orbLook";
+
+const ORB_STATES: readonly OrbState[] = ["idle", "listening", "thinking", "speaking", "muted"];
+const SMALL_SIZES = [32, 48] as const;
+
+// Own component so the frame-rate level state re-renders only the orbs, never the editor's sliders.
+function SimulatedOrb({
+  look,
+  state,
+  simulating,
+  size,
+}: {
+  look: OrbLook;
+  state: OrbState;
+  simulating: boolean;
+  size: number;
+}) {
+  const [level, setLevel] = useState(0);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a requestAnimationFrame clock feeds the made-up voice; it runs only while the person has it switched on
+  useEffect(() => {
+    if (!simulating) return;
+    let frame = requestAnimationFrame(function tick(now) {
+      setLevel(simulatedVoiceLevel(now / 1000));
+      frame = requestAnimationFrame(tick);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [simulating]);
+  return <DotOrb level={simulating ? level : 0} look={look} size={size} state={state} />;
+}
+
+/** The live preview: a large Dot, two small ones, a state switch and a made-up voice. */
+export function OrbPreview({ look }: { look: OrbLook }) {
+  const gt = useGT();
+  const [state, setState] = useState<OrbState>("idle");
+  const [simulating, setSimulating] = useState(false);
+  const stateLabels: Record<OrbState, string> = {
+    idle: gt("Idle"),
+    listening: gt("Listening"),
+    thinking: gt("Thinking"),
+    speaking: gt("Speaking"),
+    muted: gt("Muted"),
+  };
+
+  return (
+    <div className="flex flex-col items-center gap-4">
+      <div className="flex w-full flex-col items-center gap-4 rounded-xl bg-muted/50 p-6">
+        <SimulatedOrb look={look} simulating={simulating} size={160} state={state} />
+        <div className="flex items-end gap-4">
+          {SMALL_SIZES.map((size) => (
+            <SimulatedOrb
+              key={size}
+              look={look}
+              simulating={simulating}
+              size={size}
+              state={state}
+            />
+          ))}
+        </div>
+      </div>
+      <ToggleGroup
+        aria-label={gt("Preview state")}
+        className="flex-wrap justify-center"
+        value={[state]}
+        onValueChange={(next) => {
+          const picked = ORB_STATES.find((s) => s === next[0]);
+          if (picked) setState(picked);
+        }}
+      >
+        {ORB_STATES.map((s) => (
+          <Toggle key={s} value={s}>
+            {stateLabels[s]}
+          </Toggle>
+        ))}
+      </ToggleGroup>
+      <Button
+        aria-pressed={simulating}
+        variant="outline"
+        onClick={() => {
+          if (!simulating && state !== "listening" && state !== "speaking") setState("speaking");
+          setSimulating(!simulating);
+        }}
+      >
+        {simulating ? gt("Stop voice") : gt("Simulate voice")}
+      </Button>
+    </div>
+  );
+}
