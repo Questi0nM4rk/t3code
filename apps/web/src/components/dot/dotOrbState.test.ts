@@ -9,29 +9,40 @@ const live: DotOrbInput = {
   micOpen: true,
   voiceLevel: 0,
   micLevel: 0,
+  voiceActive: false,
+  micActive: false,
   relaying: false,
 };
 
 describe("dotOrbState", () => {
   it("is idle without a call, whatever the levels say", () => {
-    expect(dotOrbState({ ...live, phase: "connecting", voiceLevel: 0.6 })).toEqual({
+    expect(
+      dotOrbState({ ...live, phase: "connecting", voiceLevel: 0.6, voiceActive: true }),
+    ).toEqual({
       state: "idle",
       level: 0,
     });
   });
 
   it("speaks while the Dot's voice is audible, even over a running relay", () => {
-    expect(dotOrbState({ ...live, voiceLevel: 0.4, micLevel: 0.3, relaying: true })).toEqual({
+    const voice = { voiceLevel: 0.4, voiceActive: true, micLevel: 0.3, micActive: true };
+    expect(dotOrbState({ ...live, ...voice, relaying: true })).toEqual({
       state: "speaking",
       level: 0.4,
     });
   });
 
   it("listens only while the open microphone hears the owner", () => {
-    expect(dotOrbState({ ...live, micLevel: 0.3 })).toEqual({ state: "listening", level: 0.3 });
-    expect(dotOrbState({ ...live, micOpen: false, muted: true, micLevel: 0.3 }).state).toBe(
-      "muted",
-    );
+    const owner = { micLevel: 0.3, micActive: true };
+    expect(dotOrbState({ ...live, ...owner })).toEqual({ state: "listening", level: 0.3 });
+    expect(dotOrbState({ ...live, ...owner, micOpen: false, muted: true }).state).toBe("muted");
+  });
+
+  it("keeps speaking through a pause between words", () => {
+    expect(dotOrbState({ ...live, voiceActive: true, voiceLevel: 0 })).toEqual({
+      state: "speaking",
+      level: 0,
+    });
   });
 
   it("thinks while a relay runs and nobody speaks", () => {

@@ -24,6 +24,9 @@ interface DotCallState {
   /** The Dot's voice and the owner's microphone, 0 to 1; they change only while someone speaks. */
   readonly voiceLevel: number;
   readonly micLevel: number;
+  /** Heard within the last SPEECH_HOLD_MS, so the orb keeps its state through a pause. */
+  readonly voiceActive: boolean;
+  readonly micActive: boolean;
 }
 
 const IDLE: DotCallState = {
@@ -34,6 +37,8 @@ const IDLE: DotCallState = {
   micOpen: false,
   voiceLevel: 0,
   micLevel: 0,
+  voiceActive: false,
+  micActive: false,
 };
 
 export const useDotCallStore = create<DotCallState>(() => IDLE);
@@ -42,6 +47,7 @@ const ICE_GATHERING_TIMEOUT_MS = 3_000;
 const CONNECT_TIMEOUT_MS = 15_000;
 const LEVEL_SAMPLE_MS = 100;
 const SPEECH_RMS = 0.02;
+const SPEECH_HOLD_MS = 600;
 
 interface ActiveCall {
   readonly pc: RTCPeerConnection;
@@ -114,6 +120,8 @@ const toLevel = (rms: number) => (rms < SPEECH_RMS ? 0 : Math.min(1, Math.round(
 function startLevelMeter(meters: DotCallMeters): () => void {
   const samples = new Float32Array(meters.voice.fftSize);
   let frame: number | null = null;
+  let voiceHeardAt = Number.NEGATIVE_INFINITY;
+  let micHeardAt = Number.NEGATIVE_INFINITY;
   const read = (analyser: AnalyserNode) => {
     analyser.getFloatTimeDomainData(samples);
     let sum = 0;
@@ -123,9 +131,23 @@ function startLevelMeter(meters: DotCallMeters): () => void {
   const publish = () => {
     const voiceLevel = read(meters.voice);
     const micLevel = read(meters.mic);
+    const now = performance.now();
+    if (voiceLevel > 0) voiceHeardAt = now;
+    if (micLevel > 0) micHeardAt = now;
+    const next = {
+      voiceLevel,
+      micLevel,
+      voiceActive: now - voiceHeardAt < SPEECH_HOLD_MS,
+      micActive: now - micHeardAt < SPEECH_HOLD_MS,
+    };
     const state = useDotCallStore.getState();
-    if (state.voiceLevel !== voiceLevel || state.micLevel !== micLevel) {
-      useDotCallStore.setState({ voiceLevel, micLevel });
+    if (
+      state.voiceLevel !== next.voiceLevel ||
+      state.micLevel !== next.micLevel ||
+      state.voiceActive !== next.voiceActive ||
+      state.micActive !== next.micActive
+    ) {
+      useDotCallStore.setState(next);
     }
     return voiceLevel > 0 || micLevel > 0;
   };
@@ -138,7 +160,7 @@ function startLevelMeter(meters: DotCallMeters): () => void {
   return () => {
     clearInterval(sampler);
     if (frame !== null) cancelAnimationFrame(frame);
-    useDotCallStore.setState({ voiceLevel: 0, micLevel: 0 });
+    useDotCallStore.setState({ voiceLevel: 0, micLevel: 0, voiceActive: false, micActive: false });
   };
 }
 

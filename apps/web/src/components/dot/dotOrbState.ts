@@ -12,6 +12,9 @@ export interface DotOrbInput {
   readonly voiceLevel: number;
   /** The owner's microphone, 0 to 1; 0 below speech. */
   readonly micLevel: number;
+  /** Heard within the last moment, so a pause between words keeps the state. */
+  readonly voiceActive: boolean;
+  readonly micActive: boolean;
   /** A spoken request is running in the Dot thread. */
   readonly relaying: boolean;
 }
@@ -22,8 +25,8 @@ export function dotOrbState(input: DotOrbInput): {
   readonly level: number;
 } {
   if (input.phase !== "live") return { state: "idle", level: 0 };
-  if (input.voiceLevel > 0) return { state: "speaking", level: input.voiceLevel };
-  if (input.micOpen && input.micLevel > 0) return { state: "listening", level: input.micLevel };
+  if (input.voiceActive) return { state: "speaking", level: input.voiceLevel };
+  if (input.micOpen && input.micActive) return { state: "listening", level: input.micLevel };
   if (input.relaying) return { state: "thinking", level: 0 };
   if (input.muted && !input.micOpen) return { state: "muted", level: 0 };
   return { state: "idle", level: 0 };

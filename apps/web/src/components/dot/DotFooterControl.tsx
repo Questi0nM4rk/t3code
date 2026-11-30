@@ -34,7 +34,7 @@ function DotOrbLive(props: { readonly relaying: boolean }) {
   const look = generateOrbLook(orbSeed(dotThreadId ?? "dot"));
   const { state, level } = dotOrbState({ ...call, relaying: props.relaying });
   return (
-    <span data-orb-state={state} data-testid="dot-orb">
+    <span className="block" data-orb-state={state} data-testid="dot-orb">
       <DotOrb look={look} state={state} level={level} size={DOT_ORB_SIZE} />
     </span>
   );
@@ -103,16 +103,16 @@ export function DotFooterControl() {
 
   return (
     <div className="flex items-center gap-2 px-2" data-testid="dot-footer">
-      <Button
-        size="icon-lg"
-        variant="ghost"
+      {/* The orb is the control itself, so it is a plain button the primitive's icon sizing cannot shrink. */}
+      <button
+        type="button"
+        className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
         aria-label={label}
-        title={label}
         aria-pressed={live ? !muted : undefined}
         onClick={() => toggleDotCall()}
       >
         <DotOrbLive relaying={(view?.working.length ?? 0) > 0} />
-      </Button>
+      </button>
       {phase === "idle" ? null : view === null ? (
         <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{label}</p>
       ) : (
