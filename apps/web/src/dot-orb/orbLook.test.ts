@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { hexToHsv, hsvToHex } from "~/lib/color";
 import { ORB_FACE_COLOR, ORB_MIN_FACE_CONTRAST, contrastRatio } from "./orbColor";
 import { setBulge, setFaceParam, setStopColor } from "./orbEdit";
+import { blobPath, faceShape } from "./orbGeometry";
+import { reconcilePickerColor } from "./orbPicker";
 import {
   ORB_BULGE_LIMIT,
   ORB_BULGE_SPREAD_MIN,
@@ -76,5 +79,44 @@ describe("editing", () => {
   it("keeps slider values inside the bounds", () => {
     expect(setBulge(look, 2, 5).bulge[2]).toBe(ORB_BULGE_LIMIT);
     expect(setFaceParam(look, "eyeSize", -1).face.eyeSize).toBe(ORB_FACE_BOUNDS.eyeSize.min);
+  });
+
+  it("reports a look with every point at 0 as invalid, so Apply can be refused", () => {
+    const flat = look.bulge.reduce((edited, _, i) => setBulge(edited, i, 0), look);
+    expect(orbLookProblems(flat)).toEqual(["bulge is too even: the shape is a circle"]);
+  });
+});
+
+describe("a voice level that is not a number", () => {
+  const { bulge, face } = generateOrbLook(7);
+
+  it("draws the resting shape and a finite face", () => {
+    for (const bad of [Number.NaN, -Infinity]) {
+      expect(blobPath(bulge, bad, 3)).toBe(blobPath(bulge, 0, 3));
+      expect(faceShape(face, "speaking", bad, 3)).toEqual(faceShape(face, "speaking", 0, 3));
+    }
+    expect(blobPath(bulge, Infinity, 3)).toBe(blobPath(bulge, 1, 3));
+    expect(blobPath(bulge, Number.NaN, 3)).not.toContain("NaN");
+  });
+});
+
+describe("reconcilePickerColor", () => {
+  const dark = hexToHsv("#202040");
+  const picker = { synced: "#d79fff", hsv: dark };
+
+  it("keeps a refused candidate while the stop has not changed", () => {
+    expect(reconcilePickerColor(picker, "#d79fff")).toBe(picker);
+  });
+
+  it("keeps the hue of its own accepted pick when the stop echoes it", () => {
+    const grey = { h: 200, s: 0, v: 0.9 };
+    const own = hsvToHex(grey.h, grey.s, grey.v);
+    expect(reconcilePickerColor({ synced: "#d79fff", hsv: grey }, own).hsv).toBe(grey);
+  });
+
+  it("takes a stop restored from outside under the same seed", () => {
+    const restored = reconcilePickerColor(picker, "#ffe0a0");
+    expect(restored.synced).toBe("#ffe0a0");
+    expect(hsvToHex(restored.hsv.h, restored.hsv.s, restored.hsv.v)).toBe("#ffe0a0");
   });
 });

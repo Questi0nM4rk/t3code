@@ -13,7 +13,7 @@ import {
   DialogDescription,
 } from "~/components/ui/dialog";
 import { OrbEditor } from "./OrbEditor";
-import type { OrbLook } from "./orbLook";
+import { orbLookProblems, type OrbLook } from "./orbLook";
 
 /** The editor in a dialog. Edits are a draft until Apply; Cancel and closing drop them. */
 export function OrbEditorDialog({
@@ -53,6 +53,7 @@ export function OrbEditorDialog({
             <T>Cancel</T>
           </Button>
           <DialogAction
+            disabled={orbLookProblems(draft).length > 0}
             onClick={() => {
               onApply(draft);
               onOpenChange(false);

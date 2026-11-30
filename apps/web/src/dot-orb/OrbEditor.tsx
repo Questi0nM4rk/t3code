@@ -12,9 +12,11 @@ import {
   ORB_BULGE_STEP,
   ORB_FACE_BOUNDS,
   ORB_FACE_KEYS,
+  orbLookProblems,
   type OrbFaceKey,
   type OrbLook,
 } from "./orbLook";
+import { reconcilePickerColor, type PickerColor } from "./orbPicker";
 import { OrbPreview } from "./OrbPreview";
 
 function randomSeed(): number {
@@ -67,7 +69,8 @@ function OrbSlider({
   );
 }
 
-// Keyed by the stop and the look's seed, so a new look or another stop starts from its own colour.
+// Keyed by the stop, so another stop starts from its own colour; a change of the same stop from
+// outside (Generate, a restored draft) is picked up by `reconcilePickerColor`.
 function StopColorPicker({
   look,
   index,
@@ -78,13 +81,17 @@ function StopColorPicker({
   onChange: (look: OrbLook) => void;
 }) {
   const gt = useGT();
-  const [hsv, setHsv] = useState(() => hexToHsv(look.stops[index] ?? "#ffffff"));
+  const stop = look.stops[index] ?? "#ffffff";
+  const [picker, setPicker] = useState<PickerColor>(() => ({ synced: stop, hsv: hexToHsv(stop) }));
+  const reconciled = reconcilePickerColor(picker, stop);
+  if (reconciled !== picker) setPicker(reconciled);
+  const hsv = reconciled.hsv;
   const hex = hsvToHex(hsv.h, hsv.s, hsv.v);
   const contrast = faceContrast(hex);
   const tooDark = contrast < ORB_MIN_FACE_CONTRAST;
 
   const pick = (next: HsvColor) => {
-    setHsv(next);
+    setPicker({ synced: reconciled.synced, hsv: next });
     const edit = setStopColor(look, index, hsvToHex(next.h, next.s, next.v));
     if (edit.ok) onChange(edit.look);
   };
@@ -153,17 +160,16 @@ function BodyColorSection({
           />
         ))}
       </div>
-      <StopColorPicker
-        key={`${look.seed}:${index}`}
-        index={index}
-        look={look}
-        onChange={onChange}
-      />
+      <StopColorPicker key={index} index={index} look={look} onChange={onChange} />
     </section>
   );
 }
 
-/** Edits one look. `onChange` only ever gets a look that keeps the face readable. */
+/**
+ * Edits one look. `onChange` gets every candidate the person makes, except a body colour that
+ * makes the face unreadable. A candidate can still leave the bounds of a blob (all points at 0 is
+ * a circle): the editor says so, and a host checks `orbLookProblems` before it saves.
+ */
 export function OrbEditor({
   value,
   onChange,
@@ -206,6 +212,13 @@ export function OrbEditor({
               onChange={(next) => onChange(setBulge(value, i, next))}
             />
           ))}
+          {orbLookProblems(value).length > 0 ? (
+            <p aria-live="polite" className="text-sm text-destructive-foreground">
+              {gt(
+                "The points are too even, so the shape is a circle. Move one point out and another in to apply.",
+              )}
+            </p>
+          ) : null}
         </section>
         <section className="grid gap-2">
           <h3 className="font-medium text-sm">
