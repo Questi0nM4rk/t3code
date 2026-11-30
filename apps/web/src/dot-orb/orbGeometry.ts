@@ -19,8 +19,19 @@ const MIN_STROKE_PX = 1.3;
 
 const fixed = (n: number) => n.toFixed(2);
 
+/** A voice level from outside, as 0 to 1. Anything that is not a number counts as silence. */
+export function normalizeLevel(level: number): number {
+  return Number.isNaN(level) ? 0 : Math.min(1, Math.max(0, level));
+}
+
+/** Only these two states show the voice; in the others the level is ignored. */
+export function isVoicedState(state: OrbState): boolean {
+  return state === "listening" || state === "speaking";
+}
+
 /** Closed Catmull-Rom curve through the points, as cubic Béziers: smooth, no corners. */
-export function blobPath(bulge: readonly number[], level: number, seconds: number): string {
+export function blobPath(bulge: readonly number[], rawLevel: number, seconds: number): string {
+  const level = normalizeLevel(rawLevel);
   const n = bulge.length;
   const points = bulge.map((b, i) => {
     const angle = (i / n) * Math.PI * 2 - Math.PI / 2;
@@ -57,9 +68,10 @@ export type OrbFaceShape = {
 export function faceShape(
   face: OrbFace,
   state: OrbState,
-  level: number,
+  rawLevel: number,
   unitsPerPixel: number,
 ): OrbFaceShape {
+  const level = normalizeLevel(rawLevel);
   const R = ORB_RADIUS;
   let rx = face.eyeSize * R;
   let ry = rx * face.eyeRoundness;

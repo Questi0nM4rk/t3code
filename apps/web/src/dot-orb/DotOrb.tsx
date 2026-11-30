@@ -1,7 +1,14 @@
 import { useEffect, useId, useLayoutEffect, useRef } from "react";
 
 import { ORB_FACE_COLOR } from "./orbColor";
-import { blobPath, faceShape, ORB_VIEW, type OrbState } from "./orbGeometry";
+import {
+  blobPath,
+  faceShape,
+  isVoicedState,
+  normalizeLevel,
+  ORB_VIEW,
+  type OrbState,
+} from "./orbGeometry";
 import type { OrbLook } from "./orbLook";
 
 export type DotOrbProps = {
@@ -13,7 +20,6 @@ export type DotOrbProps = {
   size: number;
 };
 
-const clamp01 = (n: number) => Math.min(1, Math.max(0, n));
 const nowSeconds = () => performance.now() / 1000;
 
 function paintBody(
@@ -44,8 +50,7 @@ export function DotOrb({ look, state, level = 0, size }: DotOrbProps) {
   const bodyRef = useRef<SVGPathElement>(null);
   const latest = useRef({ look, level: 0 });
 
-  const voiced = state === "listening" || state === "speaking";
-  const shownLevel = voiced ? clamp01(level) : 0;
+  const shownLevel = isVoicedState(state) ? normalizeLevel(level) : 0;
   const animated = shownLevel > 0;
   const face = faceShape(look.face, state, shownLevel, (2 * ORB_VIEW) / size);
 
