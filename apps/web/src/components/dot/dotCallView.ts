@@ -23,30 +23,36 @@ export const EMPTY_DOT_CALL_VIEW: DotCallView = {
   closedReason: null,
 };
 
-function withCaption(captions: ReadonlyArray<DotCaption>, next: DotCaption): DotCaption[] {
-  const last = captions.at(-1);
-  const kept =
-    last !== undefined && last.role === next.role && !last.final ? captions.slice(0, -1) : captions;
-  return [...kept, next].slice(-MAX_CAPTIONS);
+/** The voice can start answering before the user's words are final, so each role keeps its own open caption. */
+function withCaption(
+  captions: ReadonlyArray<DotCaption>,
+  role: DotCallRole,
+  update: (open: DotCaption | undefined) => DotCaption,
+): DotCaption[] {
+  const index = captions.findLastIndex((caption) => caption.role === role && !caption.final);
+  if (index === -1) return [...captions, update(undefined)].slice(-MAX_CAPTIONS);
+  return captions.map((caption, at) => (at === index ? update(caption) : caption));
 }
 
 export function reduceDotCallView(view: DotCallView, event: DotCallEvent): DotCallView {
   switch (event.type) {
-    case "transcript.delta": {
-      const last = view.captions.at(-1);
-      const text =
-        last !== undefined && last.role === event.role && !last.final
-          ? last.text + event.delta
-          : event.delta;
+    case "transcript.delta":
       return {
         ...view,
-        captions: withCaption(view.captions, { role: event.role, text, final: false }),
+        captions: withCaption(view.captions, event.role, (open) => ({
+          role: event.role,
+          text: (open?.text ?? "") + event.delta,
+          final: false,
+        })),
       };
-    }
     case "transcript.done":
       return {
         ...view,
-        captions: withCaption(view.captions, { role: event.role, text: event.text, final: true }),
+        captions: withCaption(view.captions, event.role, () => ({
+          role: event.role,
+          text: event.text,
+          final: true,
+        })),
       };
     case "relay.started":
       return { ...view, working: event.text };

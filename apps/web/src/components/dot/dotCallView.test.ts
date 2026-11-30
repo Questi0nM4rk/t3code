@@ -39,6 +39,19 @@ describe("reduceDotCallView", () => {
     ]);
   });
 
+  it("keeps the voice's words when it answers before the user's words are final", () => {
+    const view = play([
+      { type: "transcript.delta", role: "user", delta: "Which threads?" },
+      { type: "transcript.delta", role: "assistant", delta: "I'll take" },
+      { type: "transcript.done", role: "user", text: "Which threads are there?" },
+      { type: "transcript.delta", role: "assistant", delta: " a look." },
+    ]);
+    expect(view.captions).toEqual([
+      { role: "user", text: "Which threads are there?", final: true },
+      { role: "assistant", text: "I'll take a look.", final: false },
+    ]);
+  });
+
   it("is working between relay start and done", () => {
     const started = play([{ type: "relay.started", text: "Status?", effort: "low" }]);
     expect(started.working).toBe("Status?");
