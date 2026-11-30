@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Button } from "~/components/ui/button";
 import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
 import { DotOrb } from "./DotOrb";
-import { simulatedVoiceLevel, type OrbState } from "./orbGeometry";
+import { isVoicedState, simulatedVoiceLevel, type OrbState } from "./orbGeometry";
 import type { OrbLook } from "./orbLook";
 
 const ORB_STATES: readonly OrbState[] = ["idle", "listening", "thinking", "speaking", "muted"];
@@ -40,6 +40,8 @@ export function OrbPreview({ look }: { look: OrbLook }) {
   const gt = useGT();
   const [state, setState] = useState<OrbState>("idle");
   const [simulating, setSimulating] = useState(false);
+  // The button stays pressed in Idle, Thinking and Muted, but no frame is asked for there.
+  const voiceRunning = simulating && isVoicedState(state);
   const stateLabels: Record<OrbState, string> = {
     idle: gt("Idle"),
     listening: gt("Listening"),
@@ -51,13 +53,13 @@ export function OrbPreview({ look }: { look: OrbLook }) {
   return (
     <div className="flex flex-col items-center gap-4">
       <div className="flex w-full flex-col items-center gap-4 rounded-xl bg-muted/50 p-6">
-        <SimulatedOrb look={look} simulating={simulating} size={160} state={state} />
+        <SimulatedOrb look={look} simulating={voiceRunning} size={160} state={state} />
         <div className="flex items-end gap-4">
           {SMALL_SIZES.map((size) => (
             <SimulatedOrb
               key={size}
               look={look}
-              simulating={simulating}
+              simulating={voiceRunning}
               size={size}
               state={state}
             />
@@ -83,7 +85,7 @@ export function OrbPreview({ look }: { look: OrbLook }) {
         aria-pressed={simulating}
         variant="outline"
         onClick={() => {
-          if (!simulating && state !== "listening" && state !== "speaking") setState("speaking");
+          if (!simulating && !isVoicedState(state)) setState("speaking");
           setSimulating(!simulating);
         }}
       >
