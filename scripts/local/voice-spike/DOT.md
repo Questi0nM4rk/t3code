@@ -6,8 +6,9 @@
 2. **Problem:** following many threads means opening and reading each one. The Dot is one agent the
    owner calls by voice: it watches the working agents, says in a few words what they do, did or
    answered, and passes the owner's instructions to them, tightening the wording on the way.
-3. **Not now:** a microphone in ordinary threads, several Dots with their own voices, the mobile
-   app, speech speed (Codex v3 has no setting for it), providers other than Codex.
+3. **Not now:** a microphone in ordinary threads, the mobile app, speech speed (Codex v3 has no
+   setting for it), providers other than Codex. Several named Dots, each with its own look,
+   personality prompt and voice settings, come next; this first build has one.
 4. **What exists:** T3 already gives every Codex thread the `t3-code` MCP server (thread list, read,
    send, pending requests), and Codex's app-server already has realtime voice. T3 has no voice.
 5. **Proof:** in the built desktop app, a call to the Dot answers "which threads wait for me?" from
@@ -20,10 +21,13 @@
 - Voice only for the Dot. The server API is keyed by thread id, but only the Dot offers a call.
 - Fastest answers and smooth back and forth: a fast Codex model, effort chosen per request by the
   relay helper (`low` by default, `medium` when several threads or files must be read, `high` for
-  analysis or planning), short spoken answers, and an immediate short acknowledgement while the
-  agent works (`delegationAckFiller`, if the voice still invents answers with it on, leave it off).
-- The Dot confirms an instruction before it sends it to a thread: it reads back the thread title and
-  the tightened prompt and sends only after a yes.
+  analysis or planning), short spoken answers. `delegationAckFiller` stays off: with it on, the
+  voice said "sending that now" before the owner had confirmed.
+- The Dot is a tool: its AGENTS.md gives it a role, default habits and how to use its tools, and
+  no bans on what it may do. The owner switches his threads to runtime mode `auto`, the default.
+- Its look comes from `apps/web/src/dot-orb/`: a seeded blob with a face, light colours that keep
+  7:1 contrast against the face, and an editor. The look is seeded from the Dot thread's id until
+  each Dot stores its own.
 
 ## How it works (proved in [README.md](README.md))
 
@@ -71,21 +75,23 @@ Instructions that worked in the spike:
 
 T3 writes `<T3 home>/dot/AGENTS.md`, first line
 `<!-- Managed by T3. Delete this line to keep your own edits. -->`, and rewrites it only while that
-line is there. Its role, as in `demo.mjs` but on the `t3-code` MCP tools:
+line is there. `apps/server/src/dot/dotAgentsFile.ts` holds the text; it has no bans, only:
 
-- You are the owner's assistant over all T3 Code threads; other agents do the work.
-- A message that starts with `T3: Spoken in a voice call.` was spoken: answer fast, with the fewest
-  tool calls (independent ones in parallel), in one to three short spoken sentences, no markdown,
-  tables, code, ids or lists. Answer written messages normally.
-- No shell, no file changes: only the `t3-code` tools. Find a thread with the project list and a
-  thread list per project in parallel, matching the spoken title loosely. A status is a thread read
-  with a low limit, summarised in one or two sentences. Questions a thread asks go through its
-  pending request: read them with their options and answer with the owner's exact words. Command
-  approvals cannot be given here: tell the owner to approve in the thread.
-- Instructions: rewrite the owner's words into a short clear prompt with the same meaning and every
-  detail, read it back with the thread title, send only after a yes.
-- Start new work only when asked. Lines starting `T3:` come from T3, not the owner: they report
-  threads that finished or wait; use them for "what is new".
+- **Role:** the owner's assistant over all T3 threads. It watches the working agents, sums up what
+  they do, did or answered, and passes his instructions on in tighter wording.
+- **Default habits:** before acting it says back what it understood and how it will do it, and
+  acts in the turn where the owner confirms (asked and acted in one turn, the model skipped the
+  wait); it keeps him on an open task when he drifts; it proposes splitting a request or thread
+  that carries several unrelated jobs into one thread each.
+- **Tools:** `t3_thread_search` or `t3_thread_list` with `allProjects` to find a thread,
+  `t3_thread_read` with a low limit for a status, `t3_thread_send` to pass instructions,
+  `t3_pending_request` for a thread's questions, `t3_thread_launch` for new work.
+- **Spoken style** for messages that start with `T3: Spoken in a voice call.`, and `T3:` lines come
+  from T3 and report threads that finished or wait.
+
+A change to this text reaches a new Dot thread. An existing Dot thread keeps the older versions in
+its history and may follow them, so it needs a new thread.
+
 - The Dot thread runs in runtime mode `auto`, on the fastest Codex model the owner's latest Codex
   thread's instance offers, at effort `low` unless the relay chose more. Without Codex, the UI
   says "The Dot runs on Codex. Enable it in Settings → Providers."
