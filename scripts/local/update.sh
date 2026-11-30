@@ -62,11 +62,11 @@ git -C "$candidate" checkout --quiet --detach "$commit"
 cd -- "$candidate"
 
 vp install --frozen-lockfile
-vp test run \
+scripts/local/heavy.sh vp test run \
   apps/server/src/mcp/toolkits/pullRequests/handlers.test.ts \
   packages/source-control-github/src/server/GitHubSourceControlProvider.test.ts \
   packages/source-control-github/src/server/GitHubCredentials.test.ts
-vp run build:desktop
+scripts/local/heavy.sh vp run build:desktop
 vp env exec -- node apps/server/dist/bin.mjs --version
 vp env exec -- node apps/desktop/scripts/build-browser-secret.mjs
 vp env exec -- node apps/desktop/scripts/ensure-electron-runtime.mjs

@@ -27,6 +27,11 @@ holds the steps (set up, change, update, take a release); read it first.
   Prove UI behaviour with test-t3-app. A run takes minutes and about 5 GB per
   build. It keeps the new build, the one it replaced, and any build a running
   app still uses.
+- This machine is short of RAM and several agents work at once. Run every
+  heavy command through `scripts/local/heavy.sh`: test runs, `vp run
+  typecheck`, `vp run check:changed`, builds, Playwright. It runs one at a time
+  under a 7 GB memory cap, and the next waits. Never start a server that keeps
+  running under it, because it holds the queue until it ends.
 
 ## Traps already hit
 
