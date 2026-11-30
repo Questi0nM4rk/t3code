@@ -1,0 +1,103 @@
+# The Dot
+
+## Intent
+
+1. **Who:** the owner of this fork, one person running many agent threads at once in T3 Code.
+2. **Problem:** following many threads means opening and reading each one. The Dot is one agent the
+   owner calls by voice: it watches the working agents, says in a few words what they do, did or
+   answered, and passes the owner's instructions to them, tightening the wording on the way.
+3. **Not now:** a microphone in ordinary threads, several Dots with their own voices, the mobile
+   app, speech speed (Codex v3 has no setting for it), providers other than Codex.
+4. **What exists:** T3 already gives every Codex thread the `t3-code` MCP server (thread list, read,
+   send, pending requests), and Codex's app-server already has realtime voice. T3 has no voice.
+5. **Proof:** in the built desktop app, a call to the Dot answers "which threads wait for me?" from
+   the real threads, and an instruction the owner confirms arrives in the named thread.
+
+## Decisions
+
+- One Dot: a hidden project "Dot" in `<T3 home>/dot` with one Codex thread, created on first use.
+  It is a normal T3 thread, so it gets the `t3-code` MCP tools and keeps its history.
+- Voice only for the Dot. The server API is keyed by thread id, but only the Dot offers a call.
+- Fastest answers and smooth back and forth: a fast Codex model, effort chosen per request by the
+  relay helper (`low` by default, `medium` when several threads or files must be read, `high` for
+  analysis or planning), short spoken answers, and an immediate short acknowledgement while the
+  agent works (`delegationAckFiller`, if the voice still invents answers with it on, leave it off).
+- The Dot confirms an instruction before it sends it to a thread: it reads back the thread title and
+  the tightened prompt and sends only after a yes.
+
+## How it works (proved in [README.md](README.md))
+
+1. The client builds an `RTCPeerConnection`: remote audio plays in an `<audio>`, the microphone
+   track starts disabled, a data channel `oai-events` is required in the offer, ICE gathering is
+   awaited up to 3 s (no trickle). The SDP offer is never trimmed: it ends in CRLF.
+2. The T3 server starts its own Codex app-server client (same binary, home, launch args and env as
+   the Codex instance; `initialize` with `capabilities.experimentalApi: true`), then:
+   - `thread/start` `{ cwd, ephemeral: true, sandbox: "read-only", approvalPolicy: "never",
+     developerInstructions: RELAY, dynamicTools: [relay] }`, where `relay` takes
+     `{ text: string, effort: "low" | "medium" | "high" }`, both required;
+   - `thread/realtime/start` `{ threadId, version: "v3", outputModality: "audio",
+     transport: { type: "webrtc", sdp }, realtimeStartInstructions: VOICE }`;
+   - the notification `thread/realtime/sdp` carries the answer (wait at most 30 s, else
+     "Codex did not answer the voice call."); `thread/realtime/error` and `thread/realtime/closed`
+     end the call; `thread/realtime/transcript/delta` and `/done` carry captions (roles
+     `user` and `assistant` only);
+   - the server request `item/tool/call` for `relay` sends the text into the Dot thread as a normal
+     T3 message, prefixed with the line `T3: Spoken in a voice call.`, with the chosen effort,
+     waits for that run (at most 15 min), and returns the run's last non-empty assistant message as
+     `{ success: true, contentItems: [{ type: "inputText", text }] }`. A timeout answers "The agent
+     is still working on it in the thread."; a failure answers its message as text, so the call
+     survives. Ids derived from the tool's `callId` make a retry idempotent;
+   - `thread/realtime/appendText` gives the voice context it does not speak by itself (thread
+     finished or waits); `thread/realtime/stop` ends the call when its scope closes.
+3. The client sets the answer as remote description, waits for `connected` (audio sent earlier is
+   dropped), then enables the microphone.
+
+Instructions that worked in the spike:
+
+- RELAY: "You relay spoken requests. For every request, call the `relay` tool exactly once with the
+  request text verbatim and an effort: low for status, quick facts and small talk; medium when the
+  answer needs reading or comparing several threads or files; high for debugging, analysis, design
+  or planning. When unsure, low. Your final answer is the exact text the tool returned, copied word
+  for word; it is never empty. Never use any other tool."
+- VOICE: "Speak the language the user speaks and keep it for the whole call. The user speaks Czech.
+  Speech that sounds like Polish or Slovak is still Czech. Always answer in Czech with a native
+  Czech accent, unless the user asks for another language. Pass everything the user says to the
+  background agent, greetings and small talk included; do not answer on your own. Never guess or
+  invent results; only report what the background agent returned. Speak fast, at a brisk pace, and
+  keep every reply short." The Czech sentences apply when the owner's messages in the Dot thread
+  hold more of ěščřžýáíéůú than of łąęśćźżń.
+
+## The Dot's AGENTS.md
+
+T3 writes `<T3 home>/dot/AGENTS.md`, first line
+`<!-- Managed by T3. Delete this line to keep your own edits. -->`, and rewrites it only while that
+line is there. Its role, as in `demo.mjs` but on the `t3-code` MCP tools:
+
+- You are the owner's assistant over all T3 Code threads; other agents do the work.
+- A message that starts with `T3: Spoken in a voice call.` was spoken: answer fast, with the fewest
+  tool calls (independent ones in parallel), in one to three short spoken sentences, no markdown,
+  tables, code, ids or lists. Answer written messages normally.
+- No shell, no file changes: only the `t3-code` tools. Find a thread with the project list and a
+  thread list per project in parallel, matching the spoken title loosely. A status is a thread read
+  with a low limit, summarised in one or two sentences. Questions a thread asks go through its
+  pending request: read them with their options and answer with the owner's exact words. Command
+  approvals cannot be given here: tell the owner to approve in the thread.
+- Instructions: rewrite the owner's words into a short clear prompt with the same meaning and every
+  detail, read it back with the thread title, send only after a yes.
+- Start new work only when asked. Lines starting `T3:` come from T3, not the owner: they report
+  threads that finished or wait; use them for "what is new".
+- The Dot thread runs in runtime mode `auto`, on the fastest Codex model the owner's latest Codex
+  thread's instance offers, at effort `low` unless the relay chose more. Without Codex, the UI
+  says "The Dot runs on Codex. Enable it in Settings → Providers."
+
+## UI
+
+- A dot in the sidebar footer. Click: start a call. In a call, click toggles mute, holding right
+  Shift talks while held. Its size follows the voice level from a Web Audio `AnalyserNode`; only
+  the dot repaints, and nothing animates in silence.
+- Live captions of the call and a "working" state between relay start and done, beside the dot.
+- "Talk to the Dot" in the command palette, with a keybinding.
+- When a thread finishes or waits for the owner during a call, T3 sends the Dot
+  `T3: Thread "<title>" finished.` or `T3: Thread "<title>" needs your approval.` as voice context.
+- Errors as toasts (provider missing, microphone denied, Codex refused). Strings go through i18n.
+- Desktop: the session permission handler allows `media`, or the microphone is denied.
