@@ -10,6 +10,7 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { dotCallStart, dotCallStop, dotCallView, dotEnsure } from "../../state/dot";
 import { readPrimaryEnvironmentId } from "../../state/environments";
 import { toastManager } from "../ui/toast";
+import { createDotCallAttempts, keepForAttempt } from "./dotCallAttempt";
 
 export type DotCallPhase = "idle" | "connecting" | "live";
 
@@ -48,6 +49,7 @@ interface ActiveCall {
 }
 
 let active: ActiveCall | null = null;
+const attempts = createDotCallAttempts();
 
 function reportFailure(title: string, error: unknown) {
   const reason =
@@ -140,6 +142,7 @@ function releaseCall(call: ActiveCall) {
 }
 
 export async function hangUpDotCall(): Promise<void> {
+  attempts.cancel();
   const call = active;
   const { environmentId, sessionId } = useDotCallStore.getState();
   active = null;
@@ -156,28 +159,35 @@ export async function hangUpDotCall(): Promise<void> {
 }
 
 async function startDotCall(environmentId: EnvironmentId): Promise<void> {
+  // Taken before the first await, so a hang-up during setup ends this attempt.
+  const attempt = attempts.begin();
   useDotCallStore.setState({ ...IDLE, phase: "connecting", environmentId });
   const title = m(msg("Couldn't call the Dot"));
+  const fail = (error: unknown) => {
+    if (!attempt.isCurrent()) return;
+    void hangUpDotCall();
+    reportFailure(title, error);
+  };
   const ensured = await runAtomCommand(
     appAtomRegistry,
     dotEnsure,
     { environmentId, input: {} },
     { reportFailure: false },
   );
+  if (!attempt.isCurrent()) return;
   if (ensured._tag === "Failure") {
-    useDotCallStore.setState(IDLE);
-    reportFailure(title, squashAtomCommandFailure(ensured));
+    fail(squashAtomCommandFailure(ensured));
     return;
   }
 
-  let micStream: MediaStream;
+  let micStream: MediaStream | null;
   try {
-    micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    micStream = keepForAttempt(attempt, await navigator.mediaDevices.getUserMedia({ audio: true }));
   } catch (error) {
-    useDotCallStore.setState(IDLE);
-    reportFailure(title, error);
+    fail(error);
     return;
   }
+  if (micStream === null) return;
   const mic = micStream.getAudioTracks()[0]!;
   // Audio sent before the call connects is dropped, so the microphone opens only then.
   mic.enabled = false;
@@ -206,11 +216,13 @@ async function startDotCall(environmentId: EnvironmentId): Promise<void> {
     talkHeld: false,
   };
   active = call;
+  // A dropped connection ends the call at any point, not only while it connects.
+  pc.addEventListener("connectionstatechange", () => {
+    if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+      if (active === call) void hangUpDotCall();
+    }
+  });
 
-  const fail = (error: unknown) => {
-    if (active === call) void hangUpDotCall();
-    reportFailure(title, error);
-  };
   try {
     await pc.setLocalDescription(await pc.createOffer());
     await waitForIceGathering(pc);
@@ -218,14 +230,14 @@ async function startDotCall(environmentId: EnvironmentId): Promise<void> {
     fail(error);
     return;
   }
-  if (active !== call) return;
+  if (!attempt.isCurrent()) return;
   const started = await runAtomCommand(
     appAtomRegistry,
     dotCallStart,
     { environmentId, input: { threadId: ensured.value.threadId, sdp: pc.localDescription!.sdp } },
     { reportFailure: false },
   );
-  if (active !== call) {
+  if (!attempt.isCurrent()) {
     if (started._tag === "Success") {
       void runAtomCommand(appAtomRegistry, dotCallStop, {
         environmentId,
@@ -240,12 +252,13 @@ async function startDotCall(environmentId: EnvironmentId): Promise<void> {
   }
   const { sessionId, sdp } = started.value;
   useDotCallStore.setState({ sessionId });
-  // The server ends the call on Codex's close or error; the dot follows.
+  // The server ends every call with `closed`; a failed stream means the call is gone too.
   call.unsubscribe = appAtomRegistry.subscribe(
     dotCallView({ environmentId, input: { sessionId } }),
     (result) => {
-      const view = AsyncResult.getOrElse(result, () => null);
-      if (view?.closed === true && active === call) void hangUpDotCall();
+      const ended =
+        result._tag === "Failure" || AsyncResult.getOrElse(result, () => null)?.closed === true;
+      if (ended && active === call) void hangUpDotCall();
     },
   );
   try {
@@ -258,7 +271,7 @@ async function startDotCall(environmentId: EnvironmentId): Promise<void> {
     fail(new Error(m(msg("The voice call did not connect."))));
     return;
   }
-  if (active !== call) return;
+  if (!attempt.isCurrent()) return;
   useDotCallStore.setState({ phase: "live" });
   applyMicrophone();
 }
