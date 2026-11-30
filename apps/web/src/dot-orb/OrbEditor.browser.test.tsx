@@ -50,8 +50,14 @@ describe("OrbEditorDialog", () => {
       { router: false },
     );
     // The test page loads no stylesheet, so the unstyled dialog layout hides buttons from pointer hit tests.
-    await act(() => page.getByRole("button", { name: "Generate" }).element().click());
-    await act(() => page.getByRole("button", { name: button }).element().click());
+    const press = (name: string) =>
+      act(() => {
+        const element = page.getByRole("button", { name }).element();
+        if (!(element instanceof HTMLElement)) throw new Error(`${name} is not an HTML element`);
+        element.click();
+      });
+    await press("Generate");
+    await press(button);
 
     expect(onApply).toHaveBeenCalledTimes(applied ? 1 : 0);
     if (applied) expect(onApply.mock.calls[0]?.[0]).not.toEqual(look);
