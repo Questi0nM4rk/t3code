@@ -371,6 +371,8 @@ const make = Effect.gen(function* () {
         threadId: realtimeThreadId,
         version: "v3",
         outputModality: "audio",
+        // With the filler on, the voice said "Sending that now" before the Dot had asked for a yes.
+        delegationAckFiller: false,
         transport: { type: "webrtc", sdp: input.sdp },
         realtimeStartInstructions: voiceInstructions(czech),
       });

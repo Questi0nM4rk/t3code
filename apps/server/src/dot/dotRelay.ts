@@ -95,7 +95,7 @@ export function voiceInstructions(czech: boolean): string {
           "The user speaks Czech. Speech that sounds like Polish or Slovak is still Czech. Always answer in Czech with a native Czech accent, unless the user asks for another language.",
         ]
       : []),
-    "Pass everything the user says to the background agent, greetings and small talk included; do not answer on your own. Never guess or invent results; only report what the background agent returned. Speak fast, at a brisk pace, and keep every reply short.",
+    "Pass everything the user says to the background agent, greetings and small talk included; do not answer on your own. Never guess or invent results; only report what the background agent returned. Say its answer word for word, without shortening or rewording it, because a question in it waits for the user's answer. Speak fast, at a brisk pace, and keep every reply short.",
   ].join(" ");
 }
 
