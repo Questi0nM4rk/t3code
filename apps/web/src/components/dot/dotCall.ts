@@ -1,0 +1,291 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import type { DotCallSessionId, EnvironmentId } from "@t3tools/contracts";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { msg } from "gt-react";
+import { create } from "zustand";
+
+import { m } from "../../i18n/messages";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { dotCallStart, dotCallStop, dotCallView, dotEnsure } from "../../state/dot";
+import { readPrimaryEnvironmentId } from "../../state/environments";
+import { toastManager } from "../ui/toast";
+
+export type DotCallPhase = "idle" | "connecting" | "live";
+
+interface DotCallState {
+  readonly phase: DotCallPhase;
+  readonly environmentId: EnvironmentId | null;
+  readonly sessionId: DotCallSessionId | null;
+  readonly muted: boolean;
+  /** 0 to 1; changes only while someone speaks, so the dot repaints only then. */
+  readonly level: number;
+}
+
+const IDLE: DotCallState = {
+  phase: "idle",
+  environmentId: null,
+  sessionId: null,
+  muted: false,
+  level: 0,
+};
+
+export const useDotCallStore = create<DotCallState>(() => IDLE);
+
+const ICE_GATHERING_TIMEOUT_MS = 3_000;
+const CONNECT_TIMEOUT_MS = 15_000;
+const LEVEL_SAMPLE_MS = 100;
+const SPEECH_RMS = 0.02;
+
+interface ActiveCall {
+  readonly pc: RTCPeerConnection;
+  readonly mic: MediaStreamTrack;
+  readonly audio: HTMLAudioElement;
+  readonly audioContext: AudioContext;
+  readonly stopLevel: () => void;
+  unsubscribe: () => void;
+  talkHeld: boolean;
+}
+
+let active: ActiveCall | null = null;
+
+function reportFailure(title: string, error: unknown) {
+  const reason =
+    typeof error === "object" && error !== null && "_tag" in error && error._tag === "DotError"
+      ? (error as { readonly reason?: string }).reason
+      : undefined;
+  const description =
+    reason === "codex-unavailable"
+      ? m(msg("The Dot runs on Codex. Enable it in Settings → Providers."))
+      : error instanceof DOMException && error.name === "NotAllowedError"
+        ? m(msg("Allow microphone access for T3 Code and try again."))
+        : (thrownErrorMessage(error, m) ?? m(msg("An error occurred.")));
+  toastManager.add({ type: "error", title, description });
+}
+
+function waitForIceGathering(pc: RTCPeerConnection): Promise<void> {
+  if (pc.iceGatheringState === "complete") return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ICE_GATHERING_TIMEOUT_MS);
+    function done() {
+      clearTimeout(timer);
+      pc.removeEventListener("icegatheringstatechange", onChange);
+      resolve();
+    }
+    function onChange() {
+      if (pc.iceGatheringState === "complete") done();
+    }
+    pc.addEventListener("icegatheringstatechange", onChange);
+  });
+}
+
+function waitForConnected(pc: RTCPeerConnection): Promise<boolean> {
+  if (pc.connectionState === "connected") return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => done(false), CONNECT_TIMEOUT_MS);
+    function done(connected: boolean) {
+      clearTimeout(timer);
+      pc.removeEventListener("connectionstatechange", onChange);
+      resolve(connected);
+    }
+    function onChange() {
+      if (pc.connectionState === "connected") done(true);
+      if (pc.connectionState === "failed" || pc.connectionState === "closed") done(false);
+    }
+    pc.addEventListener("connectionstatechange", onChange);
+  });
+}
+
+/** Samples the call's loudness at a low rate; animates frame by frame only while someone speaks. */
+function startLevelMeter(analyser: AnalyserNode): () => void {
+  const samples = new Float32Array(analyser.fftSize);
+  let frame: number | null = null;
+  const read = () => {
+    analyser.getFloatTimeDomainData(samples);
+    let sum = 0;
+    for (const sample of samples) sum += sample * sample;
+    return Math.sqrt(sum / samples.length);
+  };
+  const publish = (rms: number) => {
+    const level = rms < SPEECH_RMS ? 0 : Math.min(1, Math.round(rms * 40) / 10);
+    if (useDotCallStore.getState().level !== level) useDotCallStore.setState({ level });
+  };
+  const animate = () => {
+    const rms = read();
+    publish(rms);
+    frame = rms < SPEECH_RMS ? null : requestAnimationFrame(animate);
+  };
+  const sampler = setInterval(() => {
+    if (frame === null && read() >= SPEECH_RMS) frame = requestAnimationFrame(animate);
+  }, LEVEL_SAMPLE_MS);
+  return () => {
+    clearInterval(sampler);
+    if (frame !== null) cancelAnimationFrame(frame);
+    useDotCallStore.setState({ level: 0 });
+  };
+}
+
+function applyMicrophone() {
+  if (active === null) return;
+  active.mic.enabled = !useDotCallStore.getState().muted || active.talkHeld;
+}
+
+function releaseCall(call: ActiveCall) {
+  call.unsubscribe();
+  call.stopLevel();
+  call.mic.stop();
+  call.pc.close();
+  call.audio.srcObject = null;
+  void call.audioContext.close();
+}
+
+export async function hangUpDotCall(): Promise<void> {
+  const call = active;
+  const { environmentId, sessionId } = useDotCallStore.getState();
+  active = null;
+  useDotCallStore.setState(IDLE);
+  if (call !== null) releaseCall(call);
+  if (environmentId !== null && sessionId !== null) {
+    await runAtomCommand(
+      appAtomRegistry,
+      dotCallStop,
+      { environmentId, input: { sessionId } },
+      { reportFailure: false },
+    );
+  }
+}
+
+async function startDotCall(environmentId: EnvironmentId): Promise<void> {
+  useDotCallStore.setState({ ...IDLE, phase: "connecting", environmentId });
+  const title = m(msg("Couldn't call the Dot"));
+  const ensured = await runAtomCommand(
+    appAtomRegistry,
+    dotEnsure,
+    { environmentId, input: {} },
+    { reportFailure: false },
+  );
+  if (ensured._tag === "Failure") {
+    useDotCallStore.setState(IDLE);
+    reportFailure(title, squashAtomCommandFailure(ensured));
+    return;
+  }
+
+  let micStream: MediaStream;
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (error) {
+    useDotCallStore.setState(IDLE);
+    reportFailure(title, error);
+    return;
+  }
+  const mic = micStream.getAudioTracks()[0]!;
+  // Audio sent before the call connects is dropped, so the microphone opens only then.
+  mic.enabled = false;
+  const pc = new RTCPeerConnection();
+  const audio = new Audio();
+  audio.autoplay = true;
+  const audioContext = new AudioContext();
+  const analyser = audioContext.createAnalyser();
+  analyser.fftSize = 512;
+  audioContext.createMediaStreamSource(micStream).connect(analyser);
+  pc.ontrack = (event) => {
+    const remote = event.streams[0];
+    if (remote === undefined) return;
+    audio.srcObject = remote;
+    audioContext.createMediaStreamSource(remote).connect(analyser);
+  };
+  pc.addTrack(mic, micStream);
+  pc.createDataChannel("oai-events");
+  const call: ActiveCall = {
+    pc,
+    mic,
+    audio,
+    audioContext,
+    stopLevel: startLevelMeter(analyser),
+    unsubscribe: () => {},
+    talkHeld: false,
+  };
+  active = call;
+
+  const fail = (error: unknown) => {
+    if (active === call) void hangUpDotCall();
+    reportFailure(title, error);
+  };
+  try {
+    await pc.setLocalDescription(await pc.createOffer());
+    await waitForIceGathering(pc);
+  } catch (error) {
+    fail(error);
+    return;
+  }
+  if (active !== call) return;
+  const started = await runAtomCommand(
+    appAtomRegistry,
+    dotCallStart,
+    { environmentId, input: { threadId: ensured.value.threadId, sdp: pc.localDescription!.sdp } },
+    { reportFailure: false },
+  );
+  if (active !== call) {
+    if (started._tag === "Success") {
+      void runAtomCommand(appAtomRegistry, dotCallStop, {
+        environmentId,
+        input: { sessionId: started.value.sessionId },
+      });
+    }
+    return;
+  }
+  if (started._tag === "Failure") {
+    fail(squashAtomCommandFailure(started));
+    return;
+  }
+  const { sessionId, sdp } = started.value;
+  useDotCallStore.setState({ sessionId });
+  // The server ends the call on Codex's close or error; the dot follows.
+  call.unsubscribe = appAtomRegistry.subscribe(
+    dotCallView({ environmentId, input: { sessionId } }),
+    (result) => {
+      const view = AsyncResult.getOrElse(result, () => null);
+      if (view?.closed === true && active === call) void hangUpDotCall();
+    },
+  );
+  try {
+    await pc.setRemoteDescription({ type: "answer", sdp });
+  } catch (error) {
+    fail(error);
+    return;
+  }
+  if (!(await waitForConnected(pc))) {
+    fail(new Error(m(msg("The voice call did not connect."))));
+    return;
+  }
+  if (active !== call) return;
+  useDotCallStore.setState({ phase: "live" });
+  applyMicrophone();
+}
+
+/** The dot's click: call, then mute and unmute while the call runs. */
+export function toggleDotCall(environmentId: EnvironmentId | null = readPrimaryEnvironmentId()) {
+  const { phase, muted } = useDotCallStore.getState();
+  if (phase === "live") {
+    useDotCallStore.setState({ muted: !muted });
+    applyMicrophone();
+    return;
+  }
+  if (phase === "connecting") return;
+  if (environmentId === null) {
+    toastManager.add({
+      type: "error",
+      title: m(msg("Couldn't call the Dot")),
+      description: m(msg("Connect to an environment first.")),
+    });
+    return;
+  }
+  void startDotCall(environmentId);
+}
+
+/** Holding right Shift talks while the microphone is muted. */
+export function setDotTalkHeld(held: boolean) {
+  if (active === null || active.talkHeld === held) return;
+  active.talkHeld = held;
+  applyMicrophone();
+}

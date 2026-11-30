@@ -1,0 +1,32 @@
+import { WS_METHODS } from "@t3tools/contracts";
+import {
+  createEnvironmentRpcCommand,
+  createEnvironmentRpcSubscriptionAtomFamily,
+} from "@t3tools/client-runtime/state/runtime";
+import * as Stream from "effect/Stream";
+
+import { EMPTY_DOT_CALL_VIEW, reduceDotCallView } from "../components/dot/dotCallView";
+import { connectionAtomRuntime } from "../connection/runtime";
+
+export const dotEnsure = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:dot:ensure",
+  tag: WS_METHODS.dotEnsure,
+});
+
+export const dotCallStart = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:dot:call-start",
+  tag: WS_METHODS.dotCallStart,
+});
+
+export const dotCallStop = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:dot:call-stop",
+  tag: WS_METHODS.dotCallStop,
+});
+
+/** One call's captions and working state, folded from its events while the dot is mounted. */
+export const dotCallView = createEnvironmentRpcSubscriptionAtomFamily(connectionAtomRuntime, {
+  label: "environment-data:dot:call-events",
+  tag: WS_METHODS.dotCallEvents,
+  idleTtlMs: 0,
+  transform: (events) => events.pipe(Stream.scan(() => EMPTY_DOT_CALL_VIEW, reduceDotCallView)),
+});
