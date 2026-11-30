@@ -86,6 +86,11 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.peerLinksUnlink]: AuthAccessWriteScope,
   // A link lets every agent here reach the other environment: Settings' bar.
   [WS_METHODS.peerLinksAnswerRequest]: AuthAccessWriteScope,
+  // A call runs a Codex voice session and sends the owner's words to agents.
+  [WS_METHODS.dotEnsure]: AuthOrchestrationOperateScope,
+  [WS_METHODS.dotCallStart]: AuthOrchestrationOperateScope,
+  [WS_METHODS.dotCallStop]: AuthOrchestrationOperateScope,
+  [WS_METHODS.dotCallEvents]: AuthOrchestrationOperateScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

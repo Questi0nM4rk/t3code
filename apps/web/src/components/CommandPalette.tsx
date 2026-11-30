@@ -63,6 +63,7 @@ import {
   ArrowLeftIcon,
   BugIcon,
   ChartNoAxesColumnIcon,
+  MicIcon,
   CheckIcon,
   ChevronRightIcon,
   CornerLeftUpIcon,
@@ -122,6 +123,7 @@ import { desktopLocalBackendId } from "../connection/desktopLocal";
 import { filesystemEnvironment, useFilesystemReadAccess } from "../state/filesystem";
 import { projectEnvironment } from "../state/projects";
 import { useEnvironmentQuery } from "../state/query";
+import { toggleDotCall } from "./dot/dotCall";
 import { serverEnvironment } from "../state/server";
 import { threadEnvironment } from "../state/threads";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
@@ -1746,6 +1748,18 @@ function OpenCommandPaletteDialog(props: {
             ? paletteRouteTarget.threadRef.environmentId
             : null),
       );
+    },
+  });
+
+  actionItems.push({
+    kind: "action",
+    value: "action:dot-call",
+    searchTerms: ["dot", "voice", "call", "talk", "speak", "assistant"],
+    title: gt("Talk to the Dot"),
+    icon: <MicIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "dot.call",
+    run: async () => {
+      toggleDotCall();
     },
   });
 

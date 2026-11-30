@@ -65,7 +65,12 @@ vp install --frozen-lockfile
 scripts/local/heavy.sh vp test run \
   apps/server/src/mcp/toolkits/pullRequests/handlers.test.ts \
   packages/source-control-github/src/server/GitHubSourceControlProvider.test.ts \
-  packages/source-control-github/src/server/GitHubCredentials.test.ts
+  packages/source-control-github/src/server/GitHubCredentials.test.ts \
+  apps/server/src/dot/dotRelay.test.ts \
+  apps/server/src/dot/dotAgentsFile.test.ts \
+  apps/server/src/dot/DotCalls.test.ts \
+  apps/web/src/components/dot/dotCallView.test.ts \
+  apps/web/src/components/dot/dotCallAttempt.test.ts
 scripts/local/heavy.sh vp run build:desktop
 vp env exec -- node apps/server/dist/bin.mjs --version
 vp env exec -- node apps/desktop/scripts/build-browser-secret.mjs

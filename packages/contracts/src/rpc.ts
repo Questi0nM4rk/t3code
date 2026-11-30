@@ -438,6 +438,15 @@ import {
   SourceControlSignInResult,
 } from "./sourceControl.ts";
 import { VcsError } from "./vcs.ts";
+import {
+  DotCallEvent,
+  DotCallSessionInput,
+  DotCallStartInput,
+  DotCallStartResult,
+  DotEnsureInput,
+  DotEnsureResult,
+  DotError,
+} from "./dot.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
 export const WS_METHODS = {
@@ -458,6 +467,10 @@ export const WS_METHODS = {
   filesystemGetMetadata: "filesystem.getMetadata",
   agentSessionsScan: "agentSessions.scan",
   agentSessionsImport: "agentSessions.import",
+  dotEnsure: "dot.ensure",
+  dotCallStart: "dot.call.start",
+  dotCallStop: "dot.call.stop",
+  dotCallEvents: "dot.call.events",
   assetsCreateUrl: "assets.createUrl",
   assetsPersistChatAttachments: "assets.persistChatAttachments",
   attachmentsCreateUploadUrl: "attachments.createUploadUrl",
@@ -1610,6 +1623,32 @@ const WsAgentSessionsImportRpc = Rpc.make(WS_METHODS.agentSessionsImport, {
   ]),
 });
 
+const DotRpcError = Schema.Union([DotError, EnvironmentAuthorizationError]);
+
+const WsDotEnsureRpc = Rpc.make(WS_METHODS.dotEnsure, {
+  payload: DotEnsureInput,
+  success: DotEnsureResult,
+  error: DotRpcError,
+});
+
+const WsDotCallStartRpc = Rpc.make(WS_METHODS.dotCallStart, {
+  payload: DotCallStartInput,
+  success: DotCallStartResult,
+  error: DotRpcError,
+});
+
+const WsDotCallStopRpc = Rpc.make(WS_METHODS.dotCallStop, {
+  payload: DotCallSessionInput,
+  error: DotRpcError,
+});
+
+const WsDotCallEventsRpc = Rpc.make(WS_METHODS.dotCallEvents, {
+  payload: DotCallSessionInput,
+  success: DotCallEvent,
+  error: DotRpcError,
+  stream: true,
+});
+
 const WsAssetsCreateUrlRpc = Rpc.make(WS_METHODS.assetsCreateUrl, {
   payload: AssetCreateUrlInput,
   success: AssetCreateUrlResult,
@@ -2405,6 +2444,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsFilesystemGetMetadataRpc,
   WsAgentSessionsScanRpc,
   WsAgentSessionsImportRpc,
+  WsDotEnsureRpc,
+  WsDotCallStartRpc,
+  WsDotCallStopRpc,
+  WsDotCallEventsRpc,
   WsAssetsCreateUrlRpc,
   WsAssetsPersistChatAttachmentsRpc,
   WsAttachmentsCreateUploadUrlRpc,

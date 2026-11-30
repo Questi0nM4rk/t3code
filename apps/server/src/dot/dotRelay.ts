@@ -1,0 +1,108 @@
+import {
+  DotRelayEffort,
+  type OrchestrationV2ConversationMessage,
+  type RunId,
+} from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+
+/** The first line of every spoken request in the Dot thread; the Dot's AGENTS.md keys on it. */
+const DOT_SPOKEN_PREFIX = "T3: Spoken in a voice call.";
+
+export const DOT_RELAY_STILL_WORKING = "The agent is still working on it in the thread.";
+export const DOT_RELAY_NO_RUN = "The agent did not start working on it.";
+export const DOT_RELAY_NO_ANSWER = "The agent finished without an answer.";
+
+// An empty final message made the voice invent answers; "never empty" fixed it in the spike.
+export const DOT_RELAY_INSTRUCTIONS =
+  "You relay spoken requests. For every request, call the `relay` tool exactly once with the request text verbatim and an effort: low for status, quick facts and small talk; medium when the answer needs reading or comparing several threads or files; high for debugging, analysis, design or planning. When unsure, low. Your final answer is the exact text the tool returned, copied word for word; it is never empty. Never use any other tool.";
+
+export const DOT_RELAY_TOOL = {
+  type: "function",
+  name: "relay",
+  description: "Send the user's spoken request to the thread agent and return its answer.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      text: { type: "string" },
+      effort: { type: "string", enum: ["low", "medium", "high"] },
+    },
+    required: ["text", "effort"],
+    additionalProperties: false,
+  },
+} as const;
+
+const RelayArguments = Schema.Struct({ text: Schema.String, effort: DotRelayEffort });
+const decodeRelayArguments = Schema.decodeUnknownOption(RelayArguments);
+
+export type DotRelayRequest = { readonly text: string; readonly effort: DotRelayEffort };
+
+/** The relay helper sometimes wraps the spoken words in `<input>` tags; the agent gets the words. */
+export function extractRelayInput(text: string): string {
+  const wrapped = /<input>([\s\S]*?)<\/input>/.exec(text);
+  return (wrapped === null ? text : wrapped[1]!).trim();
+}
+
+/** The `relay` tool's arguments, or the reason they are wrong, said back to the helper. */
+export function parseRelayRequest(
+  args: unknown,
+):
+  | { readonly ok: true; readonly request: DotRelayRequest }
+  | { readonly ok: false; readonly error: string } {
+  const decoded = decodeRelayArguments(args);
+  if (decoded._tag === "None") {
+    return { ok: false, error: "relay needs text and an effort of low, medium or high." };
+  }
+  const text = extractRelayInput(decoded.value.text);
+  if (text === "") return { ok: false, error: "relay needs the spoken request as text." };
+  return { ok: true, request: { text, effort: decoded.value.effort } };
+}
+
+export function spokenMessage(text: string): string {
+  return `${DOT_SPOKEN_PREFIX}\n${text}`;
+}
+
+/** What the voice says back: the run's last non-empty assistant message. */
+export function relayAnswer(input: {
+  readonly timedOut: boolean;
+  readonly runId: RunId | null;
+  readonly messages: ReadonlyArray<
+    Pick<OrchestrationV2ConversationMessage, "role" | "text" | "runId">
+  >;
+}): string {
+  if (input.timedOut) return DOT_RELAY_STILL_WORKING;
+  if (input.runId === null) return DOT_RELAY_NO_RUN;
+  const answer = input.messages.findLast(
+    (message) =>
+      message.role === "assistant" && message.runId === input.runId && message.text.trim() !== "",
+  );
+  return answer === undefined ? DOT_RELAY_NO_ANSWER : answer.text.trim();
+}
+
+const CZECH_LETTERS = /[ěščřžýáíéůú]/giu;
+const POLISH_LETTERS = /[łąęśćźżń]/giu;
+
+/** The voice hears Czech as Polish or Slovak; the owner's written Czech decides it. */
+export function ownerSpeaksCzech(ownerTexts: ReadonlyArray<string>): boolean {
+  const all = ownerTexts.join("\n");
+  return (all.match(CZECH_LETTERS)?.length ?? 0) > (all.match(POLISH_LETTERS)?.length ?? 0);
+}
+
+export function voiceInstructions(czech: boolean): string {
+  return [
+    "Speak the language the user speaks and keep it for the whole call.",
+    ...(czech
+      ? [
+          "The user speaks Czech. Speech that sounds like Polish or Slovak is still Czech. Always answer in Czech with a native Czech accent, unless the user asks for another language.",
+        ]
+      : []),
+    "Pass everything the user says to the background agent, greetings and small talk included; do not answer on your own. Never guess or invent results; only report what the background agent returned. Say its answer word for word, without shortening or rewording it, because a question in it waits for the user's answer. Speak fast, at a brisk pace, and keep every reply short.",
+  ].join(" ");
+}
+
+export type DotThreadNews = "finished" | "needs-approval";
+
+export function voiceContextLine(news: DotThreadNews, title: string): string {
+  return news === "finished"
+    ? `T3: Thread "${title}" finished.`
+    : `T3: Thread "${title}" needs your approval.`;
+}
