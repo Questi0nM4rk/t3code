@@ -5365,10 +5365,12 @@
   "1601d7e39a52c48f": "Réessayer de charger le diff",
   "b7b137472adb6989": "Aperçu partiel du diff",
   "f0d79aa56f06663f": "Ce fichier est trop volumineux pour être affiché en entier. Les totaux incluent toutes les modifications.",
+  "b5d093165f0eff3c": "Répondre à l'appel du Dot, {count} en attente",
   "1e5687e053ec6092": "Appel du Dot…",
   "0af8c44304dae43c": "Réactiver le micro de l'appel au Dot",
   "bd45c2281ad296ce": "Couper le micro de l'appel au Dot",
   "e2b98e122d0c24c3": "Raccrocher l'appel au Dot",
+  "8845e93f6e15a10c": "Parole (Maj droite)",
   "1dbf3c8f8996e12b": [
     "En cours : ",
     {
@@ -5382,6 +5384,9 @@
   "61e0f23c37733db7": "Impossible d'appeler le Dot",
   "cbd8473db8e1e82f": "L'appel vocal ne s'est pas connecté.",
   "05780a7d2cfae2ef": "Connectez-vous d’abord à un environnement.",
+  "3246339721f678d8": "{thread} attend ton approbation.",
+  "92bc0f4477bc8836": "Le Dot appelle",
+  "b4e174d418dd7d38": "Répondre",
   "07b9970b662ab70d": "Afficher la source Mermaid",
   "5a422b7be35243f5": "Afficher le diagramme rendu",
   "c0628ad999cbbbf5": "Afficher la source Markdown",

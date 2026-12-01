@@ -189,6 +189,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.dotCallStart]: "orchestration",
   [WS_METHODS.dotCallStop]: "orchestration",
   [WS_METHODS.dotCallEvents]: "orchestration",
+  [WS_METHODS.dotRings]: "orchestration",
   [WS_METHODS.assetsCreateUrl]: "workspace",
   [WS_METHODS.assetsPersistChatAttachments]: "orchestration",
   [WS_METHODS.attachmentsCreateUploadUrl]: "workspace",

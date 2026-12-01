@@ -7,6 +7,7 @@ import {
   type DotCallStartResult,
   type DotEnsureResult,
   DotError,
+  type DotRing,
   MessageId,
   type ModelSelection,
   type OrchestrationV2DomainEvent,
@@ -20,6 +21,7 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -39,7 +41,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import { withCodexAppServerClient } from "../provider/CodexProvider.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import { agentsFileToWrite } from "./dotAgentsFile.ts";
-import { makeDotCalls, runCallSetup, trackRelay } from "./DotCalls.ts";
+import { acknowledged, makeDotCalls, runCallSetup, trackRelay } from "./DotCalls.ts";
 import {
   DOT_RELAY_INSTRUCTIONS,
   DOT_RELAY_TOOL,
@@ -48,13 +50,20 @@ import {
   ownerSpeaksCzech,
   parseRelayRequest,
   relayAnswer,
+  spokenLines,
   spokenMessage,
   voiceContextLine,
   voiceInstructions,
 } from "./dotRelay.ts";
+import { makeDotRingQueue, pickUpRequest } from "./dotRings.ts";
 
 const RELAY_RUN_TIMEOUT_MS = 15 * 60_000;
 const REALTIME_STOP_TIMEOUT = "3 seconds";
+/**
+ * The voice dropped a line handed to it in the first second or so of a call and said one handed
+ * 3.5 s after connecting (measured), so the pick-up report waits at least this long after the answer.
+ */
+const PICK_UP_SPEECH_DELAY = "4 seconds";
 
 const isDotError = Schema.is(DotError);
 
@@ -113,6 +122,13 @@ export class DotService extends Context.Service<
     readonly startCall: (input: DotCallStartInput) => Effect.Effect<DotCallStartResult, DotError>;
     readonly stopCall: (input: DotCallSessionInput) => Effect.Effect<void>;
     readonly callEvents: (input: DotCallSessionInput) => Stream.Stream<DotCallEvent, DotError>;
+    /** A thread calls the owner through the Dot: a ring, or a line to the voice in a live call. */
+    readonly ring: (input: {
+      readonly threadId: ThreadId;
+      readonly message: string;
+    }) => Effect.Effect<"ringing" | "in-call", DotError>;
+    /** The rings that wait, as the whole list on every change. */
+    readonly rings: Stream.Stream<ReadonlyArray<DotRing>, DotError>;
     readonly workspaceRoot: string;
   }
 >()("t3/dot/DotService") {}
@@ -130,6 +146,7 @@ const make = Effect.gen(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const calls = yield* makeDotCalls;
   yield* Effect.addFinalizer(() => calls.stopAll);
+  const ringQueue = yield* makeDotRingQueue(random.uuidV4());
 
   const workspaceRoot = path.join(config.baseDir, "dot");
   const ensureLock = yield* Semaphore.make(1);
@@ -218,6 +235,50 @@ const make = Effect.gen(function* () {
         onSome: (project) => dotThreadOf(project.id),
       }),
     ),
+  );
+
+  // Before the Dot's folder exists there is no Dot thread, and looking its project up fails.
+  const existingDotThread = fileSystem
+    .exists(workspaceRoot)
+    .pipe(Effect.flatMap((exists) => (exists ? canonicalDotThread : Effect.undefined)));
+
+  const titleOf = (threadId: ThreadId) =>
+    threads.getThreadTitles([threadId]).pipe(Effect.map((titles) => titles[threadId] ?? threadId));
+
+  const ring = Effect.fn("DotService.ring")(function* (input: {
+    readonly threadId: ThreadId;
+    readonly message: string;
+  }) {
+    const dotThreadId = yield* existingDotThread.pipe(Effect.mapError(setupFailed));
+    const title = yield* titleOf(input.threadId).pipe(Effect.mapError(setupFailed));
+    return yield* ringQueue.call({ ...input, title, dotThreadId });
+  });
+
+  // A thread whose request starts waiting for the owner rings until the request ends.
+  yield* Stream.runForEach(orchestrator.streamDomainEvents, (event) => {
+    if (event.type !== "runtime-request.updated") return Effect.void;
+    if (threadNews(event) !== "needs-approval") {
+      return ringQueue.approvalSettled(event.threadId, event.payload.id);
+    }
+    return existingDotThread.pipe(
+      Effect.flatMap((dotThreadId) =>
+        event.threadId === dotThreadId
+          ? Effect.void
+          : titleOf(event.threadId).pipe(
+              Effect.flatMap((title) =>
+                ringQueue.approvalPending({
+                  threadId: event.threadId,
+                  title,
+                  requestId: event.payload.id,
+                }),
+              ),
+            ),
+      ),
+      Effect.catchCause((cause) => Effect.logWarning("The Dot missed an approval ring", { cause })),
+    );
+  }).pipe(
+    Effect.catchCause((cause) => Effect.logError("The Dot stopped watching for rings", { cause })),
+    Effect.forkScoped,
   );
 
   const ensureThread = Effect.fn("DotService.ensureThread")(function* (projectId: ProjectId) {
@@ -353,6 +414,29 @@ const make = Effect.gen(function* () {
           ? emit({ type: "transcript.done", role: payload.role, text: payload.text })
           : Effect.void,
       );
+      const started = yield* client.raw
+        .request("thread/start", {
+          cwd: workspaceRoot,
+          ephemeral: true,
+          sandbox: "read-only",
+          approvalPolicy: "never",
+          developerInstructions: DOT_RELAY_INSTRUCTIONS,
+          dynamicTools: [DOT_RELAY_TOOL],
+        })
+        .pipe(Effect.flatMap(decodeStartedThread));
+      const realtimeThreadId = started.thread.id;
+      const lines = spokenLines(czech);
+      // Spoken within a second, in the voice's own words: Codex rewords the line and can drop a name.
+      const say = (text: string) =>
+        client.raw
+          .request("thread/realtime/appendSpeech", { threadId: realtimeThreadId, text })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("The Dot's voice did not take a line", { cause }),
+            ),
+            Effect.asVoid,
+          );
+      // Registered before the realtime session starts, the only source of tool calls.
       yield* client.handleServerRequest("item/tool/call", (payload) => {
         if (payload.tool !== DOT_RELAY_TOOL.name) {
           return Effect.succeed({
@@ -372,11 +456,15 @@ const make = Effect.gen(function* () {
           emit,
           payload.callId,
           parsed.request,
-          relay({
-            threadId: input.threadId,
-            request: parsed.request,
-            requestKey: `${sessionId}:${payload.callId}`,
-          }).pipe(Effect.catch((error) => Effect.succeed(error.message))),
+          acknowledged(
+            say,
+            lines,
+            relay({
+              threadId: input.threadId,
+              request: parsed.request,
+              requestKey: `${sessionId}:${payload.callId}`,
+            }).pipe(Effect.catch((error) => Effect.succeed(error.message))),
+          ),
         ).pipe(
           Effect.map((text) => ({
             success: true,
@@ -384,18 +472,6 @@ const make = Effect.gen(function* () {
           })),
         );
       });
-
-      const started = yield* client.raw
-        .request("thread/start", {
-          cwd: workspaceRoot,
-          ephemeral: true,
-          sandbox: "read-only",
-          approvalPolicy: "never",
-          developerInstructions: DOT_RELAY_INSTRUCTIONS,
-          dynamicTools: [DOT_RELAY_TOOL],
-        })
-        .pipe(Effect.flatMap(decodeStartedThread));
-      const realtimeThreadId = started.thread.id;
       // Added after the process, so it runs first and Codex hears the stop before it is killed.
       yield* Scope.addFinalizer(
         scope,
@@ -414,6 +490,37 @@ const make = Effect.gen(function* () {
         realtimeStartInstructions: voiceInstructions(czech),
       });
 
+      const tellVoice = (text: string) =>
+        client.raw
+          .request("thread/realtime/appendText", {
+            threadId: realtimeThreadId,
+            text,
+            role: "developer",
+          })
+          .pipe(Effect.ignore);
+      // While the call is live, a thread that calls the owner is told to the voice, not queued.
+      const pickedUp = yield* ringQueue.waiting;
+      yield* Scope.addFinalizer(scope, yield* ringQueue.liveVoice(tellVoice));
+      if (pickedUp.length > 0) {
+        const report = { text: pickUpRequest(pickedUp), effort: "low" as const };
+        yield* Effect.gen(function* () {
+          const answered = yield* trackRelay(
+            emit,
+            "pick-up",
+            report,
+            relay({
+              threadId: input.threadId,
+              request: report,
+              requestKey: `${sessionId}:pick-up`,
+            }).pipe(Effect.catch((error) => Effect.succeed(error.message))),
+          ).pipe(Effect.forkChild);
+          yield* Deferred.await(answer).pipe(Effect.ignore);
+          yield* Effect.sleep(PICK_UP_SPEECH_DELAY);
+          yield* say(yield* Fiber.join(answered));
+          yield* ringQueue.delivered(pickedUp.map((ring) => ring.id));
+        }).pipe(Effect.forkIn(scope));
+      }
+
       // Threads that finish or wait during the call reach the voice as context it does not speak.
       const told = new Set<string>();
       yield* Stream.runForEach(orchestrator.streamDomainEvents, (event) => {
@@ -421,14 +528,8 @@ const make = Effect.gen(function* () {
         const key = newsKey(event);
         if (news === null || told.has(key)) return Effect.void;
         told.add(key);
-        return threads.getThreadTitles([event.threadId]).pipe(
-          Effect.flatMap((titles) =>
-            client.raw.request("thread/realtime/appendText", {
-              threadId: realtimeThreadId,
-              text: voiceContextLine(news, titles[event.threadId] ?? event.threadId),
-              role: "developer",
-            }),
-          ),
+        return titleOf(event.threadId).pipe(
+          Effect.flatMap((title) => tellVoice(voiceContextLine(news, title))),
           Effect.ignore,
         );
       }).pipe(Effect.ignore, Effect.forkIn(scope));
@@ -455,7 +556,9 @@ const make = Effect.gen(function* () {
       : Stream.fromQueue(call.events);
   };
 
-  return DotService.of({ ensure, startCall, stopCall, callEvents, workspaceRoot });
+  const rings: Stream.Stream<ReadonlyArray<DotRing>, DotError> = ringQueue.changes;
+
+  return DotService.of({ ensure, startCall, stopCall, callEvents, ring, rings, workspaceRoot });
 });
 
 export const layer = Layer.effect(DotService, make);

@@ -7,6 +7,7 @@ const live: DotOrbInput = {
   phase: "live",
   muted: false,
   micOpen: true,
+  talkHeld: false,
   voiceLevel: 0,
   micLevel: 0,
   voiceActive: false,

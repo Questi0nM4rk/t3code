@@ -1,15 +1,23 @@
+import type { DotRing } from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
 import { PhoneOffIcon } from "lucide-react";
 import { T, useGT, Var } from "gt-react";
 import { useEffect } from "react";
 
 import { DotOrb, generateOrbLook } from "../../dot-orb";
-import { dotCallView } from "../../state/dot";
+import { dotCallView, dotRings } from "../../state/dot";
 import { useProjects, useServerConfigs, useThreadShells } from "../../state/entities";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
-import { hangUpDotCall, setDotTalkHeld, toggleDotCall, useDotCallStore } from "./dotCall";
+import {
+  hangUpDotCall,
+  pickUpDotCall,
+  setDotTalkHeld,
+  toggleDotCall,
+  useDotCallStore,
+} from "./dotCall";
 import type { DotCallView } from "./dotCallView";
 import { dotOrbState, findDotThreadId, orbSeed } from "./dotOrbState";
 
@@ -43,8 +51,14 @@ function DotOrbLive(props: { readonly relaying: boolean }) {
 function DotCallCaptions(props: { readonly view: DotCallView }) {
   const last = props.view.captions.at(-1);
   const working = props.view.working.at(-1);
+  const talkHeld = useDotCallStore((state) => state.talkHeld && state.muted);
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-0.5 text-xs" aria-live="polite">
+      {talkHeld ? (
+        <p className="font-medium" data-testid="dot-talk-held">
+          <T>Talking (right Shift)</T>
+        </p>
+      ) : null}
       {last === undefined ? null : (
         <p className={cn("line-clamp-3", last.role === "user" && "text-muted-foreground")}>
           {last.text}
@@ -74,6 +88,14 @@ export function DotFooterControl() {
       : null,
   );
   const live = phase === "live";
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const ringsEnvironmentId = environmentId ?? primaryEnvironmentId;
+  const { data: rings } = useEnvironmentQuery<ReadonlyArray<DotRing>, unknown>(
+    ringsEnvironmentId === null ? null : dotRings({ environmentId: ringsEnvironmentId, input: {} }),
+  );
+  const ringCount = rings?.length ?? 0;
+  const ringing = phase === "idle" && ringCount > 0;
+  const navigate = useNavigate();
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens to right Shift on the window while a call is live, for push to talk
   useEffect(() => {
@@ -92,8 +114,9 @@ export function DotFooterControl() {
     };
   }, [live]);
 
-  const label =
-    phase === "idle"
+  const label = ringing
+    ? gt("Pick up the Dot's call, {count} waiting", { count: ringCount })
+    : phase === "idle"
       ? gt("Talk to the Dot")
       : phase === "connecting"
         ? gt("Calling the Dot…")
@@ -109,9 +132,36 @@ export function DotFooterControl() {
         className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
         aria-label={label}
         aria-pressed={live ? !muted : undefined}
-        onClick={() => toggleDotCall()}
+        data-ringing={ringing ? ringCount : undefined}
+        onClick={() =>
+          ringing
+            ? pickUpDotCall(ringsEnvironmentId, (threadId) => {
+                if (ringsEnvironmentId === null) return;
+                void navigate({
+                  to: "/$environmentId/$threadId",
+                  params: { environmentId: ringsEnvironmentId, threadId },
+                });
+              })
+            : toggleDotCall()
+        }
       >
-        <DotOrbLive relaying={(view?.working.length ?? 0) > 0} />
+        <span className="relative block">
+          {ringing ? (
+            <span
+              aria-hidden
+              className="absolute inset-0 rounded-full bg-primary/40 motion-safe:animate-ping"
+            />
+          ) : null}
+          <DotOrbLive relaying={(view?.working.length ?? 0) > 0} />
+          {ringing ? (
+            <span
+              aria-hidden
+              className="absolute -top-1 -right-1 flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-3xs leading-4 font-semibold text-primary-foreground tabular-nums"
+            >
+              {ringCount}
+            </span>
+          ) : null}
+        </span>
       </button>
       {phase === "idle" ? null : view === null ? (
         <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{label}</p>

@@ -2,6 +2,7 @@ import { type DotCallEvent, type DotCallSessionId, DotError } from "@t3tools/con
 import type * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import type * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 
@@ -9,6 +10,8 @@ import type { DotRelayRequest } from "./dotRelay.ts";
 
 /** From spawning Codex to its SDP answer; a stall anywhere in setup ends the attempt. */
 const CALL_SETUP_TIMEOUT = "30 seconds";
+/** A relay still running after this gets one more spoken line, so the call never sounds dead. */
+const STILL_WORKING_AFTER = "8 seconds";
 
 export interface DotCall {
   readonly sessionId: DotCallSessionId;
@@ -74,4 +77,20 @@ export const trackRelay = <A, E, R>(
   emit({ type: "relay.started", callId, ...request }).pipe(
     Effect.andThen(work),
     Effect.ensuring(emit({ type: "relay.done", callId })),
+  );
+
+/**
+ * Says a short line as the work starts and, if it still runs after a while, one more, so the
+ * owner hears the question was taken. Neither line claims the work did anything.
+ */
+export const acknowledged = <A, E, R>(
+  say: (text: string) => Effect.Effect<void>,
+  lines: { readonly ack: string; readonly stillWorking: string },
+  work: Effect.Effect<A, E, R>,
+) =>
+  say(lines.ack).pipe(
+    Effect.andThen(
+      Effect.forkChild(say(lines.stillWorking).pipe(Effect.delay(STILL_WORKING_AFTER))),
+    ),
+    Effect.flatMap((still) => work.pipe(Effect.ensuring(Fiber.interrupt(still)))),
   );

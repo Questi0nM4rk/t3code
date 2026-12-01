@@ -69,6 +69,7 @@ scripts/local/heavy.sh vp test run \
   apps/server/src/dot/dotRelay.test.ts \
   apps/server/src/dot/dotAgentsFile.test.ts \
   apps/server/src/dot/DotCalls.test.ts \
+  apps/server/src/dot/dotRings.test.ts \
   apps/web/src/components/dot/dotCallView.test.ts \
   apps/web/src/components/dot/dotCallAttempt.test.ts \
   apps/web/src/components/dot/dotOrbState.test.ts \

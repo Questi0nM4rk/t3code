@@ -99,10 +99,24 @@ export function voiceInstructions(czech: boolean): string {
   ].join(" ");
 }
 
-export type DotThreadNews = "finished" | "needs-approval";
+/**
+ * What T3 has the voice say while a relay runs, in the owner's language. Neither line claims an
+ * action: with Codex's own acknowledgement filler on, the voice said "sending that now" before a yes.
+ */
+export function spokenLines(czech: boolean) {
+  return czech
+    ? { ack: "Moment.", stillWorking: "Pořád to zjišťuju." }
+    : { ack: "One moment.", stillWorking: "Still checking." };
+}
+
+export type DotThreadNews =
+  | "finished"
+  | "needs-approval"
+  /** The thread called the owner through `t3_dot_call` with these words. */
+  | { readonly calling: string };
 
 export function voiceContextLine(news: DotThreadNews, title: string): string {
-  return news === "finished"
-    ? `T3: Thread "${title}" finished.`
-    : `T3: Thread "${title}" needs your approval.`;
+  if (news === "finished") return `T3: Thread "${title}" finished.`;
+  if (news === "needs-approval") return `T3: Thread "${title}" needs your approval.`;
+  return `T3: Thread "${title}" is calling the owner: "${news.calling}" Mention it in a sentence at the next pause.`;
 }

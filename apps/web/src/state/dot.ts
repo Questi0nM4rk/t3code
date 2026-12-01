@@ -30,3 +30,9 @@ export const dotCallView = createEnvironmentRpcSubscriptionAtomFamily(connection
   idleTtlMs: 0,
   transform: (events) => events.pipe(Stream.scan(() => EMPTY_DOT_CALL_VIEW, reduceDotCallView)),
 });
+
+/** The rings that wait for the owner: the whole list, again on every change. */
+export const dotRings = createEnvironmentRpcSubscriptionAtomFamily(connectionAtomRuntime, {
+  label: "environment-data:dot:rings",
+  tag: WS_METHODS.dotRings,
+});

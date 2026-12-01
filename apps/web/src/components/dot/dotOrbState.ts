@@ -8,6 +8,8 @@ export interface DotOrbInput {
   readonly muted: boolean;
   /** Whether the microphone track sends audio now: unmuted, or right Shift held. */
   readonly micOpen: boolean;
+  /** Right Shift is held; with the call muted, that is what opened the microphone. */
+  readonly talkHeld: boolean;
   /** The Dot's voice, 0 to 1; 0 below speech. */
   readonly voiceLevel: number;
   /** The owner's microphone, 0 to 1; 0 below speech. */
@@ -26,7 +28,10 @@ export function dotOrbState(input: DotOrbInput): {
 } {
   if (input.phase !== "live") return { state: "idle", level: 0 };
   if (input.voiceActive) return { state: "speaking", level: input.voiceLevel };
-  if (input.micOpen && input.micActive) return { state: "listening", level: input.micLevel };
+  // Holding right Shift shows listening at once, so the owner sees the key took before speaking.
+  if (input.micOpen && (input.micActive || input.talkHeld)) {
+    return { state: "listening", level: input.micLevel };
+  }
   if (input.relaying) return { state: "thinking", level: 0 };
   if (input.muted && !input.micOpen) return { state: "muted", level: 0 };
   return { state: "idle", level: 0 };
