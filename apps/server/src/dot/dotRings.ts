@@ -129,9 +129,19 @@ export const makeDotRingQueue = Effect.fn("makeDotRingQueue")(function* (
       SubscriptionRef.update(rings, (waiting) =>
         waiting.filter((ring) => ring.threadId !== threadId),
       ),
-    /** The rings a pick-up reported; a newer ring from the same thread keeps ringing. */
-    delivered: (ids: ReadonlyArray<string>) =>
-      SubscriptionRef.update(rings, (waiting) => waiting.filter((ring) => !ids.includes(ring.id))),
+    /**
+     * The rings a pick-up reported stop. A newer ring from the same thread keeps ringing, and so
+     * does an approval ring for its requests that began after the report.
+     */
+    delivered: (reported: ReadonlyArray<WaitingRing>) =>
+      SubscriptionRef.update(rings, (waiting) =>
+        waiting.flatMap((ring) => {
+          const told = reported.find((other) => other.id === ring.id);
+          if (told === undefined) return [ring];
+          const requestIds = ring.requestIds.filter((id) => !told.requestIds.includes(id));
+          return requestIds.length === 0 ? [] : [{ ...ring, requestIds }];
+        }),
+      ),
     waiting: SubscriptionRef.get(rings).pipe(Effect.map((waiting) => waiting.map(publicRing))),
     /** The whole list on every change, starting with the current one. */
     changes: SubscriptionRef.changes(rings).pipe(Stream.map((waiting) => waiting.map(publicRing))),
@@ -145,7 +155,7 @@ export const makeDotRingQueue = Effect.fn("makeDotRingQueue")(function* (
         const end = Effect.sync(() => {
           if (voice === context) voice = null;
         });
-        return [{ waiting: waiting.map(publicRing), end }, waiting];
+        return [{ waiting, end }, waiting];
       }),
   };
 });

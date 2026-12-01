@@ -40,11 +40,17 @@
   one step of the queue, so no ring falls between them.
 - Picking up opens the Dot's thread and starts a call. When rings wait at the call's start, the
   server sends the Dot thread one spoken message that lists them (title, id, message or "waits for
-  the owner's approval") and has the voice say the answer. The rings clear only after the voice
-  said something after that; when the run fails, the voice does not take the report, or says
-  nothing within 20 s, they stay, and a failed run gets one neutral line instead.
+  the owner's approval") and has the voice say the answer. The rings clear only when, within 20 s, the
+  voice begins a turn after the report was sent that shares at least two words with it; an ack or a
+  reply does not count. Only the requests the report named stop: an approval ring keeps a request
+  that began during the report. When the run fails, the voice gets one neutral line and the rings
+  stay. Measured: of six pick-ups in T3 the voice spoke the report three times; twice it answered
+  the report with "Thanks—I'll take that into account." or "Right, listening.", which the check
+  rejected, so those rings kept ringing.
 - The voice's first line comes when the relay helper starts its turn (`turn/started` on the realtime
-  thread), 2 to 3 s before the `relay` call reaches T3; a relay still running after 8 s gets one more
+  thread), 2 to 3 s before the `relay` call reaches T3, once per question: the next is due only
+  after a relay answered (measured: one helper turn per relay; small talk the voice answers itself
+  starts none); a relay still running after 8 s gets one more
   line ("Pořád to zjišťuju." / "Still checking."). Measured from the end of a spoken question to
   the voice's first word: 5.6 s with the line at the `relay` call, 2.3 to 3.1 s from `turn/started`.
   Neither line claims an action; `delegationAckFiller` stays off.
@@ -135,7 +141,8 @@ its history and may follow them, so it needs a new thread.
 - Each new ring shows a toast "The Dot is calling" with the thread's title and message and a "Pick
   up" action for 30 s; with the window unfocused, also an OS notification under the thread's own
   notification tag, so it replaces that thread's "Approval needed" instead of stacking beside it.
-  A ring that stops ringing closes both. Rings already waiting when the list first arrives (a
+  A ring that stops ringing closes both, and so does the start of a call; "Pick up" does nothing
+  while a call runs. Rings already waiting when the list first arrives (a
   reload, a reconnect) and rings that come during a call are only counted on the orb.
 - Right Shift: a call starts unmuted, and right Shift opens the microphone only while the call is
   muted, so held in an unmuted call it does nothing, by design, and nothing showed it. Muted, with

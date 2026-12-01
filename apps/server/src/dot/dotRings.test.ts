@@ -122,6 +122,23 @@ describe("makeDotRingQueue", () => {
     }),
   );
 
+  it.effect("keeps an approval ring for a request that began after the report", () =>
+    Effect.gen(function* () {
+      const rings = yield* queue;
+      yield* rings.approvalPending({ threadId: build, title: "Build", requestId: "req-1" });
+      const call = yield* rings.beginCall(() => Effect.void);
+      // A second request of the same thread starts while the Dot reports the first.
+      yield* rings.approvalPending({ threadId: build, title: "Build", requestId: "req-2" });
+
+      yield* rings.delivered(call.waiting);
+      const afterReport = yield* rings.waiting;
+      yield* rings.approvalSettled(build, "req-2");
+
+      expect(afterReport.map((ring) => ring.title)).toEqual(["Build"]);
+      expect(yield* rings.waiting).toEqual([]);
+    }),
+  );
+
   it.effect("drops the ring of a thread that is gone", () =>
     Effect.gen(function* () {
       const rings = yield* queue;
@@ -143,7 +160,8 @@ describe("makeDotRingQueue", () => {
         message: "Tests pass.",
         dotThreadId: dot,
       });
-      const reported = yield* rings.waiting;
+      const { waiting: reported, end } = yield* rings.beginCall(() => Effect.void);
+      yield* end;
       // The thread calls again while the report runs.
       yield* rings.call({
         threadId: build,
@@ -152,7 +170,7 @@ describe("makeDotRingQueue", () => {
         dotThreadId: dot,
       });
 
-      yield* rings.delivered(reported.map((ring) => ring.id));
+      yield* rings.delivered(reported);
 
       expect((yield* rings.waiting).map((ring) => ring.message)).toEqual(["Deployed."]);
     }),

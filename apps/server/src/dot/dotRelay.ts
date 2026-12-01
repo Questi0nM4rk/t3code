@@ -61,9 +61,20 @@ export function spokenMessage(text: string): string {
   return `${DOT_SPOKEN_PREFIX}\n${text}`;
 }
 
-/** Text for the voice to say: a markdown link becomes its label. */
+/** Text for the voice to say: a markdown link becomes its label, code its plain words. */
 export function spokenText(text: string): string {
-  return text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+  return text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replaceAll("`", "");
+}
+
+const contentWords = (text: string) =>
+  new Set(text.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []);
+
+/** Whether the voice's words carry the text it was handed: two shared words of four letters or more. */
+export function soundsLike(said: string, handed: string): boolean {
+  const handedWords = contentWords(handed);
+  let shared = 0;
+  for (const word of contentWords(said)) if (handedWords.has(word)) shared += 1;
+  return shared >= 2;
 }
 
 /** Whether the text is the agent's own answer, not one of T3's lines for a run that gave none. */

@@ -28,18 +28,24 @@ function ringDescription(ring: DotRing): string {
  */
 export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: AnyRouter) {
   const announced = new Set<string>();
-  const shown = new Map<
-    string,
-    { readonly toastId: ReturnType<typeof toastManager.add>; notification: Notification | null }
-  >();
+  // Kept apart: a toast times out after 30 s while its OS notification stays until closed.
+  const toasts = new Map<string, ReturnType<typeof toastManager.add>>();
+  const notifications = new Map<string, Notification>();
 
   const withdraw = (ringId: string) => {
-    const alert = shown.get(ringId);
-    if (alert === undefined) return;
-    shown.delete(ringId);
-    toastManager.close(alert.toastId);
-    alert.notification?.close();
+    const toastId = toasts.get(ringId);
+    if (toastId !== undefined) toastManager.close(toastId);
+    toasts.delete(ringId);
+    notifications.get(ringId)?.close();
+    notifications.delete(ringId);
   };
+  const withdrawAll = () => {
+    for (const ringId of new Set([...toasts.keys(), ...notifications.keys()])) withdraw(ringId);
+  };
+  // A call answers every ring at once, so their alerts go when it starts.
+  const stopCallWatch = useDotCallStore.subscribe((state, previous) => {
+    if (previous.phase === "idle" && state.phase !== "idle") withdrawAll();
+  });
 
   const announce = (environmentId: EnvironmentId, ring: DotRing) => {
     const openThread = (threadId: ThreadId) =>
@@ -49,7 +55,7 @@ export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: 
       });
     const pickUp = () => {
       withdraw(ring.id);
-      pickUpDotCall(environmentId, openThread);
+      if (useDotCallStore.getState().phase === "idle") pickUpDotCall(environmentId, openThread);
     };
     const title = m(msg("The Dot is calling"));
     const description = ringDescription(ring);
@@ -60,12 +66,11 @@ export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: 
       timeout: RING_TOAST_MS,
       data: { hideCopyButton: true },
       onRemove: () => {
-        if (shown.get(ring.id)?.toastId === toastId) shown.delete(ring.id);
+        if (toasts.get(ring.id) === toastId) toasts.delete(ring.id);
       },
       actionProps: { children: m(msg("Pick up")), onClick: pickUp },
     });
-    const alert = { toastId, notification: null as Notification | null };
-    shown.set(ring.id, alert);
+    toasts.set(ring.id, toastId);
     if (
       (document.visibilityState === "visible" && document.hasFocus()) ||
       !hasDesktopNotifications(getClientSettings().notificationMode) ||
@@ -79,7 +84,10 @@ export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: 
         body: description,
         tag: threadNotificationTag(environmentId, ring.threadId),
       });
-      alert.notification = notification;
+      notifications.set(ring.id, notification);
+      notification.addEventListener("close", () => {
+        if (notifications.get(ring.id) === notification) notifications.delete(ring.id);
+      });
       notification.addEventListener("click", () => {
         window.focus();
         void window.desktopBridge?.revealWindow().catch(() => undefined);
@@ -103,7 +111,7 @@ export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: 
         const rings = AsyncResult.getOrElse(result, () => null);
         if (rings === null) return;
         const waiting = new Set(rings.map((ring) => ring.id));
-        for (const ringId of shown.keys()) {
+        for (const ringId of new Set([...toasts.keys(), ...notifications.keys()])) {
           if (!waiting.has(ringId)) withdraw(ringId);
         }
         const quiet = !seeded || useDotCallStore.getState().phase !== "idle";
@@ -122,5 +130,6 @@ export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: 
   return () => {
     stopPrimary();
     stopRings();
+    stopCallWatch();
   };
 }

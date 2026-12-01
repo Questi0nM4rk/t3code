@@ -17,6 +17,7 @@ import {
 } from "@t3tools/contracts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import type * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -27,13 +28,13 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
-import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as ServerConfig from "../config.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -51,6 +52,7 @@ import {
   type DotThreadNews,
   isRelayAnswer,
   ownerSpeaksCzech,
+  soundsLike,
   spokenText,
   parseRelayRequest,
   relayAnswer,
@@ -413,24 +415,34 @@ const make = Effect.gen(function* () {
       yield* client.handleServerNotification("thread/realtime/closed", (payload) =>
         endCall(payload.reason ?? null),
       );
-      yield* client.handleServerNotification("thread/realtime/transcript/delta", (payload) =>
-        payload.role === "user" || payload.role === "assistant"
-          ? emit({ type: "transcript.delta", role: payload.role, delta: payload.delta })
-          : Effect.void,
-      );
-      // Counts what the voice said, so the pick-up knows its report was spoken.
-      const voiceTurns = yield* SubscriptionRef.make(0);
-      yield* client.handleServerNotification("thread/realtime/transcript/done", (payload) =>
-        payload.role === "user" || payload.role === "assistant"
-          ? emit({ type: "transcript.done", role: payload.role, text: payload.text }).pipe(
-              Effect.andThen(
-                payload.role === "assistant"
-                  ? SubscriptionRef.update(voiceTurns, (count) => count + 1)
-                  : Effect.void,
-              ),
-            )
-          : Effect.void,
-      );
+      // What the voice said and when it began, so the pick-up knows its report was spoken.
+      const voiceSaid = yield* PubSub.unbounded<{
+        readonly startedAt: number;
+        readonly text: string;
+      }>();
+      let voiceStartedAt: number | null = null;
+      yield* client.handleServerNotification("thread/realtime/transcript/delta", (payload) => {
+        const role = payload.role;
+        if (role !== "user" && role !== "assistant") return Effect.void;
+        return Effect.gen(function* () {
+          if (role === "assistant" && voiceStartedAt === null) {
+            voiceStartedAt = yield* Clock.currentTimeMillis;
+          }
+          yield* emit({ type: "transcript.delta", role, delta: payload.delta });
+        });
+      });
+      yield* client.handleServerNotification("thread/realtime/transcript/done", (payload) => {
+        const role = payload.role;
+        if (role !== "user" && role !== "assistant") return Effect.void;
+        return Effect.gen(function* () {
+          yield* emit({ type: "transcript.done", role, text: payload.text });
+          if (role !== "assistant") return;
+          // A turn without deltas began when it was done.
+          const startedAt = voiceStartedAt ?? (yield* Clock.currentTimeMillis);
+          voiceStartedAt = null;
+          yield* PubSub.publish(voiceSaid, { startedAt, text: payload.text });
+        });
+      });
       const started = yield* client.raw
         .request("thread/start", {
           cwd: workspaceRoot,
@@ -455,10 +467,14 @@ const make = Effect.gen(function* () {
             Effect.logWarning("The Dot's voice did not take a line", { error }),
           ),
         );
-      // The relay helper starts a turn 2 to 3 s before it calls `relay`; the first line goes then.
-      yield* client.handleServerNotification("turn/started", (payload) =>
-        payload.threadId === realtimeThreadId ? sayIfAble(lines.ack) : Effect.void,
-      );
+      // The relay helper starts a turn 2 to 3 s before it calls `relay`; the first line goes then,
+      // once per question: the next one is due only after a relay answered.
+      let ackDue = true;
+      yield* client.handleServerNotification("turn/started", (payload) => {
+        if (payload.threadId !== realtimeThreadId || !ackDue) return Effect.void;
+        ackDue = false;
+        return sayIfAble(lines.ack);
+      });
       // Registered before the realtime session starts, the only source of tool calls.
       yield* client.handleServerRequest("item/tool/call", (payload) => {
         if (payload.tool !== DOT_RELAY_TOOL.name) {
@@ -486,7 +502,14 @@ const make = Effect.gen(function* () {
               threadId: input.threadId,
               request: parsed.request,
               requestKey: `${sessionId}:${payload.callId}`,
-            }).pipe(Effect.catch((error) => Effect.succeed(error.message))),
+            }).pipe(
+              Effect.catch((error) => Effect.succeed(error.message)),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  ackDue = true;
+                }),
+              ),
+            ),
           ),
         ).pipe(
           Effect.map((text) => ({
@@ -545,19 +568,28 @@ const make = Effect.gen(function* () {
             yield* Effect.logWarning("The Dot could not report the rings", { result });
             return yield* sayIfAble(lines.pickUpFailed);
           }
-          const before = yield* SubscriptionRef.get(voiceTurns);
-          yield* say(spokenText(result.success));
-          // The voice takes speech it may never say (measured); only a spoken report clears rings.
-          const spoken = yield* SubscriptionRef.changes(voiceTurns).pipe(
-            Stream.filter((count) => count > before),
-            Stream.take(1),
-            Stream.runDrain,
-            Effect.timeoutOption(PICK_UP_SPOKEN_TIMEOUT),
+          const spokenReport = spokenText(result.success);
+          // The voice takes speech it may never say (measured); only a turn that began after the
+          // report and sounds like it clears the rings, so an ack or a reply cannot.
+          const spoken = yield* Effect.scoped(
+            Effect.gen(function* () {
+              const heard = yield* PubSub.subscribe(voiceSaid);
+              const sentAt = yield* Clock.currentTimeMillis;
+              yield* say(spokenReport);
+              return yield* Stream.fromSubscription(heard).pipe(
+                Stream.filter(
+                  (turn) => turn.startedAt >= sentAt && soundsLike(turn.text, spokenReport),
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+                Effect.timeoutOption(PICK_UP_SPOKEN_TIMEOUT),
+              );
+            }),
           );
           if (Option.isNone(spoken)) {
             return yield* Effect.logWarning("The Dot's voice did not say the report");
           }
-          yield* ringQueue.delivered(pickedUp.map((ring) => ring.id));
+          yield* ringQueue.delivered(pickedUp);
         }).pipe(
           Effect.catch((error) =>
             Effect.logWarning("The Dot's voice did not take the report", { error }),
