@@ -8,10 +8,10 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const DotCallTool = Tool.make("t3_dot_call", {
   description:
-    "Call the user through the Dot, their voice assistant. Only when you finished work they wait for, or a decision only they can make blocks you; never for progress. A newer call from this thread replaces the older.",
+    "Ring the user through the Dot, their voice assistant, when you finished work they wait for or need their decision; not for progress. Returns at once: `ringing`, or `in-call` if they are on a call. Their answer arrives as a new message in this thread, so end your turn. A newer call replaces the older.",
   parameters: Schema.Struct({
     message: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(400)).annotate({
-      description: "One or two sentences: what you finished, or what you need decided.",
+      description: "One or two sentences: what you finished, or the decision with its options.",
     }),
   }),
   success: Schema.Struct({ status: Schema.Literals(["ringing", "in-call"]) }),

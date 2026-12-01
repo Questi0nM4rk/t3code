@@ -61,20 +61,21 @@ export function spokenMessage(text: string): string {
   return `${DOT_SPOKEN_PREFIX}\n${text}`;
 }
 
-/** Text for the voice to say: a markdown link becomes its label, code its plain words. */
-export function spokenText(text: string): string {
-  return text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replaceAll("`", "");
-}
-
 const contentWords = (text: string) =>
   new Set(text.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []);
 
-/** Whether the voice's words carry the text it was handed: two shared words of four letters or more. */
-export function soundsLike(said: string, handed: string): boolean {
-  const handedWords = contentWords(handed);
+/** Whether the voice's words carry the report: two shared words of four letters or more. */
+export function soundsLike(said: string, report: string): boolean {
+  const reportWords = contentWords(report);
   let shared = 0;
-  for (const word of contentWords(said)) if (handedWords.has(word)) shared += 1;
+  for (const word of contentWords(said)) if (reportWords.has(word)) shared += 1;
   return shared >= 2;
+}
+
+/** The developer line that hands the voice the Dot's pick-up report; links become their labels. */
+export function pickUpReportLine(report: string): string {
+  const plain = report.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replaceAll("`", "");
+  return `T3: The owner picked up because threads called him. Tell him this report now, in a sentence or two, with every thread name: ${plain}`;
 }
 
 /** Whether the text is the agent's own answer, not one of T3's lines for a run that gave none. */
@@ -131,12 +132,10 @@ export function spokenLines(czech: boolean) {
     ? {
         ack: "Moment.",
         stillWorking: "Pořád to zjišťuju.",
-        pickUpFailed: "Teď nevím, kdo volal. Zeptej se mě za chvíli.",
       }
     : {
         ack: "One moment.",
         stillWorking: "Still checking.",
-        pickUpFailed: "I can't tell who called right now. Ask me again in a moment.",
       };
 }
 

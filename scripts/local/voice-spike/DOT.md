@@ -40,13 +40,15 @@
   one step of the queue, so no ring falls between them.
 - Picking up opens the Dot's thread and starts a call. When rings wait at the call's start, the
   server sends the Dot thread one spoken message that lists them (title, id, message or "waits for
-  the owner's approval") and has the voice say the answer. The rings clear only when, within 20 s, the
-  voice begins a turn after the report was sent that shares at least two words with it; an ack or a
-  reply does not count. Only the requests the report named stop: an approval ring keeps a request
-  that began during the report. When the run fails, the voice gets one neutral line and the rings
-  stay. Measured: of six pick-ups in T3 the voice spoke the report three times; twice it answered
-  the report with "Thanks—I'll take that into account." or "Right, listening.", which the check
-  rejected, so those rings kept ringing.
+  the owner's approval"), and hands the answer to the voice as developer context that asks it to
+  tell the owner now (`T3: The owner picked up because threads called him. Tell him this report
+  now ...`). The rings clear only when the voice says something within 20 s that shares at least
+  two words with the report; otherwise they keep ringing. Only the requests the report named stop.
+  Measured over six pick-ups each: the report as speakable text (`appendSpeech`) was spoken 3 of 6;
+  as developer context 5 of 6, every time with the thread's name, though twice the voice echoed
+  the instruction ("Say to him, ...", "here's the update with thread names"). Asking the voice a
+  user-role question so it would relay the report as a tool result made it say "Who is that?" and
+  relay "assistant: Who is that?" in a spike, and stay silent in T3, so that path was dropped.
 - The voice's first line comes when the relay helper starts its turn (`turn/started` on the realtime
   thread), 2 to 3 s before the `relay` call reaches T3, once per question: the next is due only
   after a relay answered (measured: one helper turn per relay; small talk the voice answers itself
