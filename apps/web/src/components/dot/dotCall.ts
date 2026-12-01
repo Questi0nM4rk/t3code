@@ -1,6 +1,6 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { DotCallSessionId, EnvironmentId } from "@t3tools/contracts";
+import type { DotCallSessionId, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-react";
 import { create } from "zustand";
@@ -21,6 +21,8 @@ interface DotCallState {
   readonly muted: boolean;
   /** Whether the microphone sends audio now: unmuted, or right Shift held. */
   readonly micOpen: boolean;
+  /** Right Shift is held; it opens the microphone only while the call is muted. */
+  readonly talkHeld: boolean;
   /** The Dot's voice and the owner's microphone, 0 to 1; they change only while someone speaks. */
   readonly voiceLevel: number;
   readonly micLevel: number;
@@ -35,6 +37,7 @@ const IDLE: DotCallState = {
   sessionId: null,
   muted: false,
   micOpen: false,
+  talkHeld: false,
   voiceLevel: 0,
   micLevel: 0,
   voiceActive: false,
@@ -168,7 +171,7 @@ function applyMicrophone() {
   if (active === null) return;
   const micOpen = !useDotCallStore.getState().muted || active.talkHeld;
   active.mic.enabled = micOpen;
-  useDotCallStore.setState({ micOpen });
+  useDotCallStore.setState({ micOpen, talkHeld: active.talkHeld });
 }
 
 function releaseCall(call: ActiveCall) {
@@ -197,7 +200,11 @@ export async function hangUpDotCall(): Promise<void> {
   }
 }
 
-async function startDotCall(environmentId: EnvironmentId): Promise<void> {
+/** `openThread` shows the Dot's thread once it exists, before the call connects. */
+async function startDotCall(
+  environmentId: EnvironmentId,
+  openThread?: (threadId: ThreadId) => void,
+): Promise<void> {
   // Taken before the first await, so a hang-up during setup ends this attempt.
   const attempt = attempts.begin();
   useDotCallStore.setState({ ...IDLE, phase: "connecting", environmentId });
@@ -218,6 +225,7 @@ async function startDotCall(environmentId: EnvironmentId): Promise<void> {
     fail(squashAtomCommandFailure(ensured));
     return;
   }
+  openThread?.(ensured.value.threadId);
 
   let micStream: MediaStream | null;
   try {
@@ -319,6 +327,14 @@ async function startDotCall(environmentId: EnvironmentId): Promise<void> {
   applyMicrophone();
 }
 
+function reportNoEnvironment() {
+  toastManager.add({
+    type: "error",
+    title: m(msg("Couldn't call the Dot")),
+    description: m(msg("Connect to an environment first.")),
+  });
+}
+
 /** The dot's click: call, then mute and unmute while the call runs. */
 export function toggleDotCall(environmentId: EnvironmentId | null = readPrimaryEnvironmentId()) {
   const { phase, muted } = useDotCallStore.getState();
@@ -329,14 +345,36 @@ export function toggleDotCall(environmentId: EnvironmentId | null = readPrimaryE
   }
   if (phase === "connecting") return;
   if (environmentId === null) {
-    toastManager.add({
-      type: "error",
-      title: m(msg("Couldn't call the Dot")),
-      description: m(msg("Connect to an environment first.")),
-    });
+    reportNoEnvironment();
     return;
   }
   void startDotCall(environmentId);
+}
+
+/**
+ * Answers the waiting rings: opens the Dot's thread and calls it. The server hears the rings at
+ * the call's start and has the Dot report them; a call already running only opens the thread.
+ */
+export function pickUpDotCall(
+  environmentId: EnvironmentId | null,
+  openThread: (threadId: ThreadId) => void,
+) {
+  if (environmentId === null) {
+    reportNoEnvironment();
+    return;
+  }
+  if (useDotCallStore.getState().phase === "idle") {
+    void startDotCall(environmentId, openThread);
+    return;
+  }
+  void runAtomCommand(
+    appAtomRegistry,
+    dotEnsure,
+    { environmentId, input: {} },
+    { reportFailure: false },
+  ).then((ensured) => {
+    if (ensured._tag === "Success") openThread(ensured.value.threadId);
+  });
 }
 
 /** Holding right Shift talks while the microphone is muted. */

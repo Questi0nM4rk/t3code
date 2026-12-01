@@ -5364,10 +5364,12 @@
   "1601d7e39a52c48f": "Reintentar la carga del diff",
   "b7b137472adb6989": "Vista previa parcial del diff",
   "f0d79aa56f06663f": "Este archivo es demasiado grande para mostrarlo completo. Los recuentos incluyen todos los cambios.",
+  "b5d093165f0eff3c": "Contestar la llamada del Dot, {count} en espera",
   "1e5687e053ec6092": "Llamando al Dot…",
   "0af8c44304dae43c": "Activar el micrófono de la llamada al Dot",
   "bd45c2281ad296ce": "Silenciar la llamada al Dot",
   "e2b98e122d0c24c3": "Colgar la llamada al Dot",
+  "8845e93f6e15a10c": "Hablando (Mayús derecha)",
   "1dbf3c8f8996e12b": [
     "Trabajando en: ",
     {
@@ -5381,6 +5383,9 @@
   "61e0f23c37733db7": "No se pudo llamar al Dot",
   "cbd8473db8e1e82f": "La llamada de voz no se conectó.",
   "05780a7d2cfae2ef": "Conéctate primero a un entorno.",
+  "3246339721f678d8": "{thread} necesita tu aprobación.",
+  "92bc0f4477bc8836": "El Dot está llamando",
+  "b4e174d418dd7d38": "Contestar",
   "07b9970b662ab70d": "Mostrar el código fuente de Mermaid",
   "5a422b7be35243f5": "Mostrar el diagrama renderizado",
   "c0628ad999cbbbf5": "Mostrar el código fuente markdown",

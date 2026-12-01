@@ -91,6 +91,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.dotCallStart]: AuthOrchestrationOperateScope,
   [WS_METHODS.dotCallStop]: AuthOrchestrationOperateScope,
   [WS_METHODS.dotCallEvents]: AuthOrchestrationOperateScope,
+  [WS_METHODS.dotRings]: AuthOrchestrationOperateScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

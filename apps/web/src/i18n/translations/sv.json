@@ -5365,10 +5365,12 @@
   "1601d7e39a52c48f": "Försök läsa in diffen igen",
   "b7b137472adb6989": "Partiell diffförhandsvisning",
   "f0d79aa56f06663f": "Den här filen är för stor för att visas i sin helhet. Antalen inkluderar alla ändringar.",
+  "b5d093165f0eff3c": "Svara på Dots samtal, {count} väntar",
   "1e5687e053ec6092": "Ringer Dot…",
   "0af8c44304dae43c": "Slå på ljudet i Dot-samtalet",
   "bd45c2281ad296ce": "Stäng av ljudet i Dot-samtalet",
   "e2b98e122d0c24c3": "Lägg på Dot-samtalet",
+  "8845e93f6e15a10c": "Pratar (höger Skift)",
   "1dbf3c8f8996e12b": [
     "Arbetar med: ",
     {
@@ -5382,6 +5384,9 @@
   "61e0f23c37733db7": "Det gick inte att ringa Dot",
   "cbd8473db8e1e82f": "Röstsamtalet kopplades inte upp.",
   "05780a7d2cfae2ef": "Anslut till en miljö först.",
+  "3246339721f678d8": "{thread} behöver ditt godkännande.",
+  "92bc0f4477bc8836": "Dot ringer",
+  "b4e174d418dd7d38": "Svara",
   "07b9970b662ab70d": "Visa Mermaid-källa",
   "5a422b7be35243f5": "Visa renderat diagram",
   "c0628ad999cbbbf5": "Visa Markdown-källa",

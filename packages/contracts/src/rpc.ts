@@ -446,6 +446,8 @@ import {
   DotEnsureInput,
   DotEnsureResult,
   DotError,
+  DotRing,
+  DotRingsInput,
 } from "./dot.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
@@ -471,6 +473,7 @@ export const WS_METHODS = {
   dotCallStart: "dot.call.start",
   dotCallStop: "dot.call.stop",
   dotCallEvents: "dot.call.events",
+  dotRings: "dot.rings",
   assetsCreateUrl: "assets.createUrl",
   assetsPersistChatAttachments: "assets.persistChatAttachments",
   attachmentsCreateUploadUrl: "attachments.createUploadUrl",
@@ -1649,6 +1652,14 @@ const WsDotCallEventsRpc = Rpc.make(WS_METHODS.dotCallEvents, {
   stream: true,
 });
 
+/** Every change of the waiting rings, as the whole list, starting with the current one. */
+const WsDotRingsRpc = Rpc.make(WS_METHODS.dotRings, {
+  payload: DotRingsInput,
+  success: Schema.Array(DotRing),
+  error: DotRpcError,
+  stream: true,
+});
+
 const WsAssetsCreateUrlRpc = Rpc.make(WS_METHODS.assetsCreateUrl, {
   payload: AssetCreateUrlInput,
   success: AssetCreateUrlResult,
@@ -2448,6 +2459,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsDotCallStartRpc,
   WsDotCallStopRpc,
   WsDotCallEventsRpc,
+  WsDotRingsRpc,
   WsAssetsCreateUrlRpc,
   WsAssetsPersistChatAttachmentsRpc,
   WsAttachmentsCreateUploadUrlRpc,

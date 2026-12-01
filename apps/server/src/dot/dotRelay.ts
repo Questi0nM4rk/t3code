@@ -61,6 +61,30 @@ export function spokenMessage(text: string): string {
   return `${DOT_SPOKEN_PREFIX}\n${text}`;
 }
 
+const contentWords = (text: string) =>
+  new Set(text.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []);
+
+/** Whether the voice's words carry the report: two shared words of four letters or more. */
+export function soundsLike(said: string, report: string): boolean {
+  const reportWords = contentWords(report);
+  let shared = 0;
+  for (const word of contentWords(said)) if (reportWords.has(word)) shared += 1;
+  return shared >= 2;
+}
+
+/** The developer line that hands the voice the Dot's pick-up report; links become their labels. */
+export function pickUpReportLine(report: string): string {
+  const plain = report.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replaceAll("`", "");
+  return `T3: The owner picked up because threads called him. Tell him this report now, in a sentence or two, with every thread name: ${plain}`;
+}
+
+/** Whether the text is the agent's own answer, not one of T3's lines for a run that gave none. */
+export function isRelayAnswer(text: string): boolean {
+  return (
+    text !== DOT_RELAY_STILL_WORKING && text !== DOT_RELAY_NO_RUN && text !== DOT_RELAY_NO_ANSWER
+  );
+}
+
 /** What the voice says back: the run's last non-empty assistant message. */
 export function relayAnswer(input: {
   readonly timedOut: boolean;
@@ -99,10 +123,30 @@ export function voiceInstructions(czech: boolean): string {
   ].join(" ");
 }
 
-export type DotThreadNews = "finished" | "needs-approval";
+/**
+ * What T3 has the voice say by itself, in the owner's language. None claims an action: with
+ * Codex's own acknowledgement filler on, the voice said "sending that now" before a yes.
+ */
+export function spokenLines(czech: boolean) {
+  return czech
+    ? {
+        ack: "Moment.",
+        stillWorking: "Pořád to zjišťuju.",
+      }
+    : {
+        ack: "One moment.",
+        stillWorking: "Still checking.",
+      };
+}
+
+export type DotThreadNews =
+  | "finished"
+  | "needs-approval"
+  /** The thread called the owner through `t3_dot_call` with these words. */
+  | { readonly calling: string };
 
 export function voiceContextLine(news: DotThreadNews, title: string): string {
-  return news === "finished"
-    ? `T3: Thread "${title}" finished.`
-    : `T3: Thread "${title}" needs your approval.`;
+  if (news === "finished") return `T3: Thread "${title}" finished.`;
+  if (news === "needs-approval") return `T3: Thread "${title}" needs your approval.`;
+  return `T3: Thread "${title}" is calling the owner: "${news.calling}" Mention it in a sentence at the next pause.`;
 }

@@ -58,6 +58,20 @@ export const DotCallEvent = Schema.Union([
 ]);
 export type DotCallEvent = typeof DotCallEvent.Type;
 
+/** A thread asks for the owner through the Dot. One per thread: the newest replaces the older. */
+export const DotRing = Schema.Struct({
+  /** New for every ring, so a client announces each one once. */
+  id: Schema.String,
+  threadId: ThreadId,
+  title: Schema.String,
+  /** The thread's own words from `t3_dot_call`; null while it waits for an approval. */
+  message: Schema.NullOr(Schema.String),
+});
+export type DotRing = typeof DotRing.Type;
+
+export const DotRingsInput = Schema.Struct({});
+export type DotRingsInput = typeof DotRingsInput.Type;
+
 export class DotError extends Schema.TaggedError<DotError>()("DotError", {
   reason: Schema.Literals([
     "codex-unavailable",
@@ -66,6 +80,7 @@ export class DotError extends Schema.TaggedError<DotError>()("DotError", {
     "refused",
     "call-ended",
     "not-dot-thread",
+    "dot-rings-itself",
   ]),
   /** Codex's own words when it refused the call. */
   codexMessage: Schema.optional(Schema.String),
@@ -87,6 +102,8 @@ export class DotError extends Schema.TaggedError<DotError>()("DotError", {
         return "This voice call has ended.";
       case "not-dot-thread":
         return "Only the Dot's thread takes voice calls.";
+      case "dot-rings-itself":
+        return "The Dot's own thread cannot call the owner through the Dot.";
     }
   }
 }

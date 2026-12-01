@@ -25,6 +25,37 @@
   voice said "sending that now" before the owner had confirmed.
 - The Dot is a tool: its AGENTS.md gives it a role, default habits and how to use its tools, and
   no bans on what it may do. The owner switches his threads to runtime mode `auto`, the default.
+- Threads ring the owner through the Dot. A thread that finished work he waits for, or is blocked
+  on a decision only he can make, calls the `t3-code` MCP tool `t3_dot_call` with a sentence or
+  two; a thread whose request starts waiting for him (the filter of "needs your approval") rings by
+  itself until that request ends. A plain finished run does not ring, because that is what the
+  sidebar already shows. The Dot's own thread cannot ring.
+- Rings wait in memory on the server, one per thread, the newest replacing the older; a restart
+  loses them, which is accepted. A thread's approval ring holds every request of the thread that
+  still waits, so a repeated pending update never rings twice and the ring stops with the last
+  request; an archived or deleted thread stops ringing. While a call is live, a call reaches the
+  voice as developer context ("is calling the owner ... mention it at the next pause") and is not
+  queued; an approval reaches the voice as thread news and still rings, without a toast, so the orb
+  shows it after hang-up. The call takes its snapshot of the waiting rings and its voice routing in
+  one step of the queue, so no ring falls between them.
+- Picking up opens the Dot's thread and starts a call. When rings wait at the call's start, the
+  server sends the Dot thread one spoken message that lists them (title, id, message or "waits for
+  the owner's approval"), and hands the answer to the voice as developer context that asks it to
+  tell the owner now (`T3: The owner picked up because threads called him. Tell him this report
+  now ...`). The rings clear only when the voice says something within 20 s that shares at least
+  two words with the report; otherwise they keep ringing. Only the requests the report named stop.
+  Measured over six pick-ups each: the report as speakable text (`appendSpeech`) was spoken 3 of 6;
+  as developer context 5 of 6, every time with the thread's name, though twice the voice echoed
+  the instruction ("Say to him, ...", "here's the update with thread names"). Asking the voice a
+  user-role question so it would relay the report as a tool result made it say "Who is that?" and
+  relay "assistant: Who is that?" in a spike, and stay silent in T3, so that path was dropped.
+- The voice's first line comes when the relay helper starts its turn (`turn/started` on the realtime
+  thread), 2 to 3 s before the `relay` call reaches T3, once per question: the next is due only
+  after a relay answered (measured: one helper turn per relay; small talk the voice answers itself
+  starts none); a relay still running after 8 s gets one more
+  line ("Pořád to zjišťuju." / "Still checking."). Measured from the end of a spoken question to
+  the voice's first word: 5.6 s with the line at the `relay` call, 2.3 to 3.1 s from `turn/started`.
+  Neither line claims an action; `delegationAckFiller` stays off.
 - Its look comes from `apps/web/src/dot-orb/`: a seeded blob with a face, light colours that keep
   7:1 contrast against the face, and an editor. The look is seeded from the Dot thread's id until
   each Dot stores its own.
@@ -52,7 +83,14 @@
      is still working on it in the thread."; a failure answers its message as text, so the call
      survives. Ids derived from the tool's `callId` make a retry idempotent;
    - `thread/realtime/appendText` gives the voice context it does not speak by itself (thread
-     finished or waits); `thread/realtime/stop` ends the call when its scope closes.
+     finished or waits); `thread/realtime/stop` ends the call when its scope closes;
+   - `thread/realtime/appendSpeech` makes the voice speak within about a second, also while a
+     `relay` call is pending, but in its own words, never verbatim: "One moment." came out as "One
+     sec, I'll check.", and one report lost a thread's name. In the first second or so of a call it
+     is dropped (or answered with "Mm-hmm"), so the pick-up report waits at least 4 s after the
+     answer, and a greeting at once was left out. Once a report was taken and never said, so a
+     report counts only when the voice speaks after it; a markdown link in it becomes its label. It also needs microphone audio flowing: with a
+     silent track the session clock stands still and nothing is spoken.
 3. The client sets the answer as remote description, waits for `connected` (audio sent earlier is
    dropped), then enables the microphone.
 
@@ -83,6 +121,8 @@ line is there. `apps/server/src/dot/dotAgentsFile.ts` holds the text; it has no 
   acts in the turn where the owner confirms (asked and acted in one turn, the model skipped the
   wait); it keeps him on an open task when he drifts; it proposes splitting a request or thread
   that carries several unrelated jobs into one thread each.
+- **Pick-ups:** threads call the owner through it with `t3_dot_call` or ring for an approval;
+  when he picks up, T3's spoken message lists them and it reports which thread wants what.
 - **Tools:** `t3_thread_search` or `t3_thread_list` with `allProjects` to find a thread,
   `t3_thread_read` with a low limit for a status, `t3_thread_send` to pass instructions,
   `t3_pending_request` for a thread's questions, `t3_thread_launch` for new work.
@@ -99,7 +139,18 @@ its history and may follow them, so it needs a new thread.
 ## UI
 
 - A dot in the sidebar footer. Click: start a call. In a call, click toggles mute, holding right
-  Shift talks while held. Its size follows the voice level from a Web Audio `AnalyserNode`; only
+  Shift talks while held. While rings wait it pulses with their count, and a click picks up.
+- Each new ring shows a toast "The Dot is calling" with the thread's title and message and a "Pick
+  up" action for 30 s; with the window unfocused, also an OS notification under the thread's own
+  notification tag, so it replaces that thread's "Approval needed" instead of stacking beside it.
+  A ring that stops ringing closes both, and so does the start of a call; "Pick up" does nothing
+  while a call runs. Rings already waiting when the list first arrives (a
+  reload, a reconnect) and rings that come during a call are only counted on the orb.
+- Right Shift: a call starts unmuted, and right Shift opens the microphone only while the call is
+  muted, so held in an unmuted call it does nothing, by design, and nothing showed it. Muted, with
+  focus in the composer, the key reaches the window listener and enables the microphone track
+  (measured in Chromium; not measured in the Electron build). While it opens the microphone, the
+  caption says "Talking (right Shift)" and the orb shows listening. Its size follows the voice level from a Web Audio `AnalyserNode`; only
   the dot repaints, and nothing animates in silence.
 - Live captions of the call and a "working" state between relay start and done, beside the dot.
 - "Talk to the Dot" in the command palette, with a keybinding.

@@ -5366,10 +5366,12 @@
   "1601d7e39a52c48f": "Retry loading diff",
   "b7b137472adb6989": "Partial diff preview",
   "f0d79aa56f06663f": "This file is too large to show in full. Counts include all changes.",
+  "b5d093165f0eff3c": "Pick up the Dot's call, {count} waiting",
   "1e5687e053ec6092": "Calling the Dot…",
   "0af8c44304dae43c": "Unmute the Dot call",
   "bd45c2281ad296ce": "Mute the Dot call",
   "e2b98e122d0c24c3": "Hang up the Dot call",
+  "8845e93f6e15a10c": "Talking (right Shift)",
   "1dbf3c8f8996e12b": [
     "Working on: ",
     {
@@ -5383,6 +5385,9 @@
   "61e0f23c37733db7": "Couldn't call the Dot",
   "cbd8473db8e1e82f": "The voice call did not connect.",
   "05780a7d2cfae2ef": "Connect to an environment first.",
+  "3246339721f678d8": "{thread} needs your approval.",
+  "92bc0f4477bc8836": "The Dot is calling",
+  "b4e174d418dd7d38": "Pick up",
   "07b9970b662ab70d": "Show Mermaid source",
   "5a422b7be35243f5": "Show rendered diagram",
   "c0628ad999cbbbf5": "Show markdown source",

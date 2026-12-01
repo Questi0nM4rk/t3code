@@ -5365,10 +5365,12 @@
   "1601d7e39a52c48f": "Laden des Diffs wiederholen",
   "b7b137472adb6989": "Teilweise Diff-Vorschau",
   "f0d79aa56f06663f": "Diese Datei ist zu groß für die vollständige Anzeige. Die Zahlen umfassen alle Änderungen.",
+  "b5d093165f0eff3c": "Den Anruf des Dot annehmen, {count} warten",
   "1e5687e053ec6092": "Dot wird angerufen…",
   "0af8c44304dae43c": "Dot-Anruf laut schalten",
   "bd45c2281ad296ce": "Dot-Anruf stummschalten",
   "e2b98e122d0c24c3": "Dot-Anruf beenden",
+  "8845e93f6e15a10c": "Sprechen (rechte Umschalttaste)",
   "1dbf3c8f8996e12b": [
     "Arbeitet an: ",
     {
@@ -5382,6 +5384,9 @@
   "61e0f23c37733db7": "Der Dot konnte nicht angerufen werden",
   "cbd8473db8e1e82f": "Der Sprachanruf wurde nicht verbunden.",
   "05780a7d2cfae2ef": "Verbinde dich zuerst mit einer Umgebung.",
+  "3246339721f678d8": "{thread} braucht deine Freigabe.",
+  "92bc0f4477bc8836": "Der Dot ruft an",
+  "b4e174d418dd7d38": "Annehmen",
   "07b9970b662ab70d": "Mermaid-Quelltext anzeigen",
   "5a422b7be35243f5": "Gerendertes Diagramm anzeigen",
   "c0628ad999cbbbf5": "Markdown-Quelltext anzeigen",
