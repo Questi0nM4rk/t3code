@@ -80,17 +80,14 @@ export const trackRelay = <A, E, R>(
   );
 
 /**
- * Says a short line as the work starts and, if it still runs after a while, one more, so the
- * owner hears the question was taken. Neither line claims the work did anything.
+ * Says one more short line when the work still runs after a while, so the call never sounds dead.
+ * The line claims nothing about what the work did.
  */
-export const acknowledged = <A, E, R>(
+export const sayWhileSlow = <A, E, R>(
   say: (text: string) => Effect.Effect<void>,
-  lines: { readonly ack: string; readonly stillWorking: string },
+  line: string,
   work: Effect.Effect<A, E, R>,
 ) =>
-  say(lines.ack).pipe(
-    Effect.andThen(
-      Effect.forkChild(say(lines.stillWorking).pipe(Effect.delay(STILL_WORKING_AFTER))),
-    ),
+  Effect.forkChild(say(line).pipe(Effect.delay(STILL_WORKING_AFTER))).pipe(
     Effect.flatMap((still) => work.pipe(Effect.ensuring(Fiber.interrupt(still)))),
   );

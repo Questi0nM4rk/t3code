@@ -67,20 +67,21 @@ describe("makeDotRingQueue", () => {
     }),
   );
 
-  it.effect("tells a live call's voice instead of ringing, until that call ends", () =>
+  it.effect("in a live call, tells the voice of a call but still records an approval", () =>
     Effect.gen(function* () {
       const rings = yield* queue;
+      yield* rings.call({ threadId: build, title: "Build", message: "Waiting.", dotThreadId: dot });
       const told: Array<string> = [];
-      const endCall = yield* rings.liveVoice((line) => Effect.sync(() => void told.push(line)));
+      const call = yield* rings.beginCall((line) => Effect.sync(() => void told.push(line)));
 
       const inCall = yield* rings.call({
-        threadId: build,
-        title: "Build",
+        threadId: docs,
+        title: "Docs",
         message: "Tests pass.",
         dotThreadId: dot,
       });
       yield* rings.approvalPending({ threadId: docs, title: "Docs", requestId: "req-1" });
-      yield* endCall;
+      yield* call.end;
       const afterCall = yield* rings.call({
         threadId: build,
         title: "Build",
@@ -88,12 +89,48 @@ describe("makeDotRingQueue", () => {
         dotThreadId: dot,
       });
 
+      expect(call.waiting.map((ring) => ring.message)).toEqual(["Waiting."]);
       expect(inCall).toBe("in-call");
       expect(told).toEqual([
-        'T3: Thread "Build" is calling the owner: "Tests pass." Mention it in a sentence at the next pause.',
+        'T3: Thread "Docs" is calling the owner: "Tests pass." Mention it in a sentence at the next pause.',
       ]);
       expect(afterCall).toBe("ringing");
-      expect((yield* rings.waiting).map((ring) => ring.message)).toEqual(["Deployed."]);
+      // The approval that started during the call still rings after it.
+      expect((yield* rings.waiting).map((ring) => [ring.title, ring.message])).toEqual([
+        ["Docs", null],
+        ["Build", "Deployed."],
+      ]);
+    }),
+  );
+
+  it.effect("keeps one approval ring while any of the thread's requests waits", () =>
+    Effect.gen(function* () {
+      const rings = yield* queue;
+      yield* rings.approvalPending({ threadId: build, title: "Build", requestId: "req-1" });
+      // Codex repeats the pending update; the ring and its id stay, so nothing is announced twice.
+      yield* rings.approvalPending({ threadId: build, title: "Build", requestId: "req-1" });
+      yield* rings.approvalPending({ threadId: build, title: "Build", requestId: "req-2" });
+      const before = yield* rings.waiting;
+
+      yield* rings.approvalSettled(build, "req-1");
+      const afterOne = yield* rings.waiting;
+      yield* rings.approvalSettled(build, "req-2");
+
+      expect(before).toEqual([{ id: "ring-0", threadId: build, title: "Build", message: null }]);
+      expect(afterOne).toEqual(before);
+      expect(yield* rings.waiting).toEqual([]);
+    }),
+  );
+
+  it.effect("drops the ring of a thread that is gone", () =>
+    Effect.gen(function* () {
+      const rings = yield* queue;
+      yield* rings.approvalPending({ threadId: build, title: "Build", requestId: "req-1" });
+      yield* rings.call({ threadId: docs, title: "Docs", message: "Ready.", dotThreadId: dot });
+
+      yield* rings.threadGone(build);
+
+      expect((yield* rings.waiting).map((ring) => ring.title)).toEqual(["Docs"]);
     }),
   );
 

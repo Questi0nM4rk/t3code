@@ -28,10 +28,12 @@ import * as Option from "effect/Option";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as ServerConfig from "../config.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -41,13 +43,15 @@ import * as ProjectService from "../project/ProjectService.ts";
 import { withCodexAppServerClient } from "../provider/CodexProvider.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import { agentsFileToWrite } from "./dotAgentsFile.ts";
-import { acknowledged, makeDotCalls, runCallSetup, trackRelay } from "./DotCalls.ts";
+import { makeDotCalls, runCallSetup, sayWhileSlow, trackRelay } from "./DotCalls.ts";
 import {
   DOT_RELAY_INSTRUCTIONS,
   DOT_RELAY_TOOL,
   type DotRelayRequest,
   type DotThreadNews,
+  isRelayAnswer,
   ownerSpeaksCzech,
+  spokenText,
   parseRelayRequest,
   relayAnswer,
   spokenLines,
@@ -64,6 +68,8 @@ const REALTIME_STOP_TIMEOUT = "3 seconds";
  * 3.5 s after connecting (measured), so the pick-up report waits at least this long after the answer.
  */
 const PICK_UP_SPEECH_DELAY = "4 seconds";
+/** A report the voice took but did not start saying by then was not heard; its rings stay. */
+const PICK_UP_SPOKEN_TIMEOUT = "20 seconds";
 
 const isDotError = Schema.is(DotError);
 
@@ -256,6 +262,9 @@ const make = Effect.gen(function* () {
 
   // A thread whose request starts waiting for the owner rings until the request ends.
   yield* Stream.runForEach(orchestrator.streamDomainEvents, (event) => {
+    if (event.type === "thread.deleted" || event.type === "thread.archived") {
+      return ringQueue.threadGone(event.threadId);
+    }
     if (event.type !== "runtime-request.updated") return Effect.void;
     if (threadNews(event) !== "needs-approval") {
       return ringQueue.approvalSettled(event.threadId, event.payload.id);
@@ -409,9 +418,17 @@ const make = Effect.gen(function* () {
           ? emit({ type: "transcript.delta", role: payload.role, delta: payload.delta })
           : Effect.void,
       );
+      // Counts what the voice said, so the pick-up knows its report was spoken.
+      const voiceTurns = yield* SubscriptionRef.make(0);
       yield* client.handleServerNotification("thread/realtime/transcript/done", (payload) =>
         payload.role === "user" || payload.role === "assistant"
-          ? emit({ type: "transcript.done", role: payload.role, text: payload.text })
+          ? emit({ type: "transcript.done", role: payload.role, text: payload.text }).pipe(
+              Effect.andThen(
+                payload.role === "assistant"
+                  ? SubscriptionRef.update(voiceTurns, (count) => count + 1)
+                  : Effect.void,
+              ),
+            )
           : Effect.void,
       );
       const started = yield* client.raw
@@ -430,12 +447,18 @@ const make = Effect.gen(function* () {
       const say = (text: string) =>
         client.raw
           .request("thread/realtime/appendSpeech", { threadId: realtimeThreadId, text })
-          .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("The Dot's voice did not take a line", { cause }),
-            ),
-            Effect.asVoid,
-          );
+          .pipe(Effect.asVoid);
+      // For lines that may be lost: the call goes on without them.
+      const sayIfAble = (text: string) =>
+        say(text).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("The Dot's voice did not take a line", { error }),
+          ),
+        );
+      // The relay helper starts a turn 2 to 3 s before it calls `relay`; the first line goes then.
+      yield* client.handleServerNotification("turn/started", (payload) =>
+        payload.threadId === realtimeThreadId ? sayIfAble(lines.ack) : Effect.void,
+      );
       // Registered before the realtime session starts, the only source of tool calls.
       yield* client.handleServerRequest("item/tool/call", (payload) => {
         if (payload.tool !== DOT_RELAY_TOOL.name) {
@@ -456,9 +479,9 @@ const make = Effect.gen(function* () {
           emit,
           payload.callId,
           parsed.request,
-          acknowledged(
-            say,
-            lines,
+          sayWhileSlow(
+            sayIfAble,
+            lines.stillWorking,
             relay({
               threadId: input.threadId,
               request: parsed.request,
@@ -499,8 +522,8 @@ const make = Effect.gen(function* () {
           })
           .pipe(Effect.ignore);
       // While the call is live, a thread that calls the owner is told to the voice, not queued.
-      const pickedUp = yield* ringQueue.waiting;
-      yield* Scope.addFinalizer(scope, yield* ringQueue.liveVoice(tellVoice));
+      const { waiting: pickedUp, end } = yield* ringQueue.beginCall(tellVoice);
+      yield* Scope.addFinalizer(scope, end);
       if (pickedUp.length > 0) {
         const report = { text: pickUpRequest(pickedUp), effort: "low" as const };
         yield* Effect.gen(function* () {
@@ -512,13 +535,35 @@ const make = Effect.gen(function* () {
               threadId: input.threadId,
               request: report,
               requestKey: `${sessionId}:pick-up`,
-            }).pipe(Effect.catch((error) => Effect.succeed(error.message))),
-          ).pipe(Effect.forkChild);
+            }),
+          ).pipe(Effect.result, Effect.forkChild);
           yield* Deferred.await(answer).pipe(Effect.ignore);
           yield* Effect.sleep(PICK_UP_SPEECH_DELAY);
-          yield* say(yield* Fiber.join(answered));
+          const result = yield* Fiber.join(answered);
+          // The rings stay until a report about them reached the voice.
+          if (Result.isFailure(result) || !isRelayAnswer(result.success)) {
+            yield* Effect.logWarning("The Dot could not report the rings", { result });
+            return yield* sayIfAble(lines.pickUpFailed);
+          }
+          const before = yield* SubscriptionRef.get(voiceTurns);
+          yield* say(spokenText(result.success));
+          // The voice takes speech it may never say (measured); only a spoken report clears rings.
+          const spoken = yield* SubscriptionRef.changes(voiceTurns).pipe(
+            Stream.filter((count) => count > before),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.timeoutOption(PICK_UP_SPOKEN_TIMEOUT),
+          );
+          if (Option.isNone(spoken)) {
+            return yield* Effect.logWarning("The Dot's voice did not say the report");
+          }
           yield* ringQueue.delivered(pickedUp.map((ring) => ring.id));
-        }).pipe(Effect.forkIn(scope));
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("The Dot's voice did not take the report", { error }),
+          ),
+          Effect.forkIn(scope),
+        );
       }
 
       // Threads that finish or wait during the call reach the voice as context it does not speak.

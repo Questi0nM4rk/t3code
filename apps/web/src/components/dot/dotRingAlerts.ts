@@ -10,7 +10,7 @@ import { dotRings } from "../../state/dot";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { hasDesktopNotifications, threadNotificationTag } from "../../threadNotifications";
 import { toastManager } from "../ui/toast";
-import { pickUpDotCall } from "./dotCall";
+import { pickUpDotCall, useDotCallStore } from "./dotCall";
 
 /** Long enough to reach the window from another app; the orb keeps ringing after it closes. */
 const RING_TOAST_MS = 30_000;
@@ -22,12 +22,24 @@ function ringDescription(ring: DotRing): string {
 }
 
 /**
- * Announces each new ring of the primary environment once: a toast with "Pick up", and an OS
- * notification too while the window is not focused. The OS notification takes the thread's own
- * notification tag, so it replaces the thread's "Approval needed" instead of stacking beside it.
+ * Toasts each new ring once, plus an OS notification under the thread's own tag when unfocused,
+ * and closes both when the ring stops. Rings in the first list (a reload) or during a call are
+ * left to the orb's count.
  */
 export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: AnyRouter) {
   const announced = new Set<string>();
+  const shown = new Map<
+    string,
+    { readonly toastId: ReturnType<typeof toastManager.add>; notification: Notification | null }
+  >();
+
+  const withdraw = (ringId: string) => {
+    const alert = shown.get(ringId);
+    if (alert === undefined) return;
+    shown.delete(ringId);
+    toastManager.close(alert.toastId);
+    alert.notification?.close();
+  };
 
   const announce = (environmentId: EnvironmentId, ring: DotRing) => {
     const openThread = (threadId: ThreadId) =>
@@ -35,7 +47,10 @@ export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: 
         to: "/$environmentId/$threadId",
         params: { environmentId, threadId },
       });
-    const pickUp = () => pickUpDotCall(environmentId, openThread);
+    const pickUp = () => {
+      withdraw(ring.id);
+      pickUpDotCall(environmentId, openThread);
+    };
     const title = m(msg("The Dot is calling"));
     const description = ringDescription(ring);
     const toastId = toastManager.add({
@@ -44,14 +59,13 @@ export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: 
       description,
       timeout: RING_TOAST_MS,
       data: { hideCopyButton: true },
-      actionProps: {
-        children: m(msg("Pick up")),
-        onClick: () => {
-          toastManager.close(toastId);
-          pickUp();
-        },
+      onRemove: () => {
+        if (shown.get(ring.id)?.toastId === toastId) shown.delete(ring.id);
       },
+      actionProps: { children: m(msg("Pick up")), onClick: pickUp },
     });
+    const alert = { toastId, notification: null as Notification | null };
+    shown.set(ring.id, alert);
     if (
       (document.visibilityState === "visible" && document.hasFocus()) ||
       !hasDesktopNotifications(getClientSettings().notificationMode) ||
@@ -65,9 +79,8 @@ export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: 
         body: description,
         tag: threadNotificationTag(environmentId, ring.threadId),
       });
+      alert.notification = notification;
       notification.addEventListener("click", () => {
-        notification.close();
-        toastManager.close(toastId);
         window.focus();
         void window.desktopBridge?.revealWindow().catch(() => undefined);
         pickUp();
@@ -82,16 +95,23 @@ export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: 
     stopRings();
     stopRings = () => {};
     if (environmentId === null) return;
+    let seeded = false;
     stopRings = registry.subscribe(
       dotRings({ environmentId, input: {} }),
       (result) => {
         // Before the first list and while reconnecting there is nothing new to announce.
         const rings = AsyncResult.getOrElse(result, () => null);
         if (rings === null) return;
+        const waiting = new Set(rings.map((ring) => ring.id));
+        for (const ringId of shown.keys()) {
+          if (!waiting.has(ringId)) withdraw(ringId);
+        }
+        const quiet = !seeded || useDotCallStore.getState().phase !== "idle";
+        seeded = true;
         for (const ring of rings) {
           if (announced.has(ring.id)) continue;
           announced.add(ring.id);
-          announce(environmentId, ring);
+          if (!quiet) announce(environmentId, ring);
         }
       },
       { immediate: true },

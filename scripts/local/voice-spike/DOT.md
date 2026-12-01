@@ -31,15 +31,23 @@
   itself until that request ends. A plain finished run does not ring, because that is what the
   sidebar already shows. The Dot's own thread cannot ring.
 - Rings wait in memory on the server, one per thread, the newest replacing the older; a restart
-  loses them, which is accepted. While a call is live nothing queues: a call reaches the voice as
-  developer context ("is calling the owner ... mention it at the next pause"), and approvals reach
-  it as thread news already does.
+  loses them, which is accepted. A thread's approval ring holds every request of the thread that
+  still waits, so a repeated pending update never rings twice and the ring stops with the last
+  request; an archived or deleted thread stops ringing. While a call is live, a call reaches the
+  voice as developer context ("is calling the owner ... mention it at the next pause") and is not
+  queued; an approval reaches the voice as thread news and still rings, without a toast, so the orb
+  shows it after hang-up. The call takes its snapshot of the waiting rings and its voice routing in
+  one step of the queue, so no ring falls between them.
 - Picking up opens the Dot's thread and starts a call. When rings wait at the call's start, the
   server sends the Dot thread one spoken message that lists them (title, id, message or "waits for
-  the owner's approval"), says the answer through the voice, and then clears those rings.
-- While a relay runs, the voice says a short neutral line at once ("Moment." / "One moment.") and,
-  after 8 s, one more ("Pořád to zjišťuju." / "Still checking."), so a question never meets
-  silence. Neither line claims an action; `delegationAckFiller` stays off.
+  the owner's approval") and has the voice say the answer. The rings clear only after the voice
+  said something after that; when the run fails, the voice does not take the report, or says
+  nothing within 20 s, they stay, and a failed run gets one neutral line instead.
+- The voice's first line comes when the relay helper starts its turn (`turn/started` on the realtime
+  thread), 2 to 3 s before the `relay` call reaches T3; a relay still running after 8 s gets one more
+  line ("Pořád to zjišťuju." / "Still checking."). Measured from the end of a spoken question to
+  the voice's first word: 5.6 s with the line at the `relay` call, 2.3 to 3.1 s from `turn/started`.
+  Neither line claims an action; `delegationAckFiller` stays off.
 - Its look comes from `apps/web/src/dot-orb/`: a seeded blob with a face, light colours that keep
   7:1 contrast against the face, and an editor. The look is seeded from the Dot thread's id until
   each Dot stores its own.
@@ -72,7 +80,8 @@
      `relay` call is pending, but in its own words, never verbatim: "One moment." came out as "One
      sec, I'll check.", and one report lost a thread's name. In the first second or so of a call it
      is dropped (or answered with "Mm-hmm"), so the pick-up report waits at least 4 s after the
-     answer, and a greeting at once was left out. It also needs microphone audio flowing: with a
+     answer, and a greeting at once was left out. Once a report was taken and never said, so a
+     report counts only when the voice speaks after it; a markdown link in it becomes its label. It also needs microphone audio flowing: with a
      silent track the session clock stands still and nothing is spoken.
 3. The client sets the answer as remote description, waits for `connected` (audio sent earlier is
    dropped), then enables the microphone.
@@ -126,6 +135,8 @@ its history and may follow them, so it needs a new thread.
 - Each new ring shows a toast "The Dot is calling" with the thread's title and message and a "Pick
   up" action for 30 s; with the window unfocused, also an OS notification under the thread's own
   notification tag, so it replaces that thread's "Approval needed" instead of stacking beside it.
+  A ring that stops ringing closes both. Rings already waiting when the list first arrives (a
+  reload, a reconnect) and rings that come during a call are only counted on the orb.
 - Right Shift: a call starts unmuted, and right Shift opens the microphone only while the call is
   muted, so held in an unmuted call it does nothing, by design, and nothing showed it. Muted, with
   focus in the composer, the key reaches the window listener and enables the microphone track

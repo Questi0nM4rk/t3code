@@ -61,6 +61,18 @@ export function spokenMessage(text: string): string {
   return `${DOT_SPOKEN_PREFIX}\n${text}`;
 }
 
+/** Text for the voice to say: a markdown link becomes its label. */
+export function spokenText(text: string): string {
+  return text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+}
+
+/** Whether the text is the agent's own answer, not one of T3's lines for a run that gave none. */
+export function isRelayAnswer(text: string): boolean {
+  return (
+    text !== DOT_RELAY_STILL_WORKING && text !== DOT_RELAY_NO_RUN && text !== DOT_RELAY_NO_ANSWER
+  );
+}
+
 /** What the voice says back: the run's last non-empty assistant message. */
 export function relayAnswer(input: {
   readonly timedOut: boolean;
@@ -100,13 +112,21 @@ export function voiceInstructions(czech: boolean): string {
 }
 
 /**
- * What T3 has the voice say while a relay runs, in the owner's language. Neither line claims an
- * action: with Codex's own acknowledgement filler on, the voice said "sending that now" before a yes.
+ * What T3 has the voice say by itself, in the owner's language. None claims an action: with
+ * Codex's own acknowledgement filler on, the voice said "sending that now" before a yes.
  */
 export function spokenLines(czech: boolean) {
   return czech
-    ? { ack: "Moment.", stillWorking: "Pořád to zjišťuju." }
-    : { ack: "One moment.", stillWorking: "Still checking." };
+    ? {
+        ack: "Moment.",
+        stillWorking: "Pořád to zjišťuju.",
+        pickUpFailed: "Teď nevím, kdo volal. Zeptej se mě za chvíli.",
+      }
+    : {
+        ack: "One moment.",
+        stillWorking: "Still checking.",
+        pickUpFailed: "I can't tell who called right now. Ask me again in a moment.",
+      };
 }
 
 export type DotThreadNews =
