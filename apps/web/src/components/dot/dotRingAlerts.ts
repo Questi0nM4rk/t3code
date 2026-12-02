@@ -15,11 +15,7 @@ import { pickUpDotCall, useDotCallStore } from "./dotCall";
 /** Long enough to reach the window from another app; the orb keeps ringing after it closes. */
 const RING_TOAST_MS = 30_000;
 
-function ringDescription(ring: DotRing): string {
-  return ring.message === null
-    ? m(msg("{thread} needs your approval.", { thread: ring.title }))
-    : `${ring.title}: ${ring.message}`;
-}
+const ringDescription = (ring: DotRing) => `${ring.title}: ${ring.message}`;
 
 /**
  * Toasts each new ring once, plus an OS notification under the thread's own tag when unfocused,

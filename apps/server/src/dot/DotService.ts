@@ -10,7 +10,6 @@ import {
   type DotRing,
   MessageId,
   type ModelSelection,
-  type OrchestrationV2DomainEvent,
   ProjectId,
   type ServerProviderModel,
   type ThreadId,
@@ -34,7 +33,6 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
-import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -54,10 +52,9 @@ import {
   relayAnswer,
   spokenLines,
   spokenMessage,
-  voiceContextLine,
   voiceInstructions,
 } from "./dotRelay.ts";
-import { makeDotRingQueue, pickUpRequest, type WaitingRing } from "./dotRings.ts";
+import { makeDotRingQueue, pickUpRequest, runRingReports } from "./dotRings.ts";
 
 const RELAY_RUN_TIMEOUT_MS = 15 * 60_000;
 const REALTIME_STOP_TIMEOUT = "3 seconds";
@@ -99,25 +96,6 @@ function withEffort(selection: ModelSelection, effort: DotRelayRequest["effort"]
   };
 }
 
-function threadNews(event: OrchestrationV2DomainEvent): "finished" | "needs-approval" | null {
-  if (event.type === "run.updated" && event.payload.status === "completed") return "finished";
-  if (
-    event.type === "runtime-request.updated" &&
-    event.payload.status === "pending" &&
-    event.payload.kind !== "dynamic_tool_call" &&
-    event.payload.kind !== "auth_refresh"
-  ) {
-    return "needs-approval";
-  }
-  return null;
-}
-
-function newsKey(event: OrchestrationV2DomainEvent): string {
-  return event.type === "run.updated" || event.type === "runtime-request.updated"
-    ? `${event.type}:${event.payload.id}`
-    : event.id;
-}
-
 export class DotService extends Context.Service<
   DotService,
   {
@@ -145,7 +123,6 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const launcher = yield* ThreadLaunchService.ThreadLaunchService;
-  const orchestrator = yield* Orchestrator.OrchestratorV2;
   const providers = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const calls = yield* makeDotCalls;
@@ -257,36 +234,6 @@ const make = Effect.gen(function* () {
     const title = yield* titleOf(input.threadId).pipe(Effect.mapError(setupFailed));
     return yield* ringQueue.call({ ...input, title, dotThreadId });
   });
-
-  // A thread whose request starts waiting for the owner rings until the request ends.
-  yield* Stream.runForEach(orchestrator.streamDomainEvents, (event) => {
-    if (event.type === "thread.deleted" || event.type === "thread.archived") {
-      return ringQueue.threadGone(event.threadId);
-    }
-    if (event.type !== "runtime-request.updated") return Effect.void;
-    if (threadNews(event) !== "needs-approval") {
-      return ringQueue.approvalSettled(event.threadId, event.payload.id);
-    }
-    return existingDotThread.pipe(
-      Effect.flatMap((dotThreadId) =>
-        event.threadId === dotThreadId
-          ? Effect.void
-          : titleOf(event.threadId).pipe(
-              Effect.flatMap((title) =>
-                ringQueue.approvalPending({
-                  threadId: event.threadId,
-                  title,
-                  requestId: event.payload.id,
-                }),
-              ),
-            ),
-      ),
-      Effect.catchCause((cause) => Effect.logWarning("The Dot missed an approval ring", { cause })),
-    );
-  }).pipe(
-    Effect.catchCause((cause) => Effect.logError("The Dot stopped watching for rings", { cause })),
-    Effect.forkScoped,
-  );
 
   const ensureThread = Effect.fn("DotService.ensureThread")(function* (projectId: ProjectId) {
     const existing = yield* dotThreadOf(projectId);
@@ -526,14 +473,6 @@ const make = Effect.gen(function* () {
         realtimeStartInstructions: voiceInstructions(czech),
       });
 
-      const tellVoice = (text: string) =>
-        client.raw
-          .request("thread/realtime/appendText", {
-            threadId: realtimeThreadId,
-            text,
-            role: "developer",
-          })
-          .pipe(Effect.ignore);
       // Hands the voice the report and waits for it to say something that carries the report's
       // words; a call whose voice stays silent (a dead microphone track, measured) keeps the rings.
       const reportToVoice = (report: string, inCall: boolean) =>
@@ -562,62 +501,52 @@ const make = Effect.gen(function* () {
         Effect.ignore,
         Effect.forkIn(scope),
       );
-      // The Dot reports rings in its thread, after any run it has going; the report reaches the
-      // voice as developer context that asks for it at once, which the voice spoke more faithfully
-      // than speakable text. The rings clear only when the voice said it.
-      const reportRings = (reported: ReadonlyArray<WaitingRing>, key: string, inCall: boolean) => {
-        const report = { text: pickUpRequest(reported, inCall), effort: "low" as const };
-        return trackRelay(
-          emit,
-          key,
-          report,
-          relay({
-            threadId: input.threadId,
-            request: report,
-            requestKey: `${sessionId}:${key}`,
-            mode: "queue",
-          }),
-        ).pipe(
-          Effect.flatMap((text) =>
-            isRelayAnswer(text)
-              ? Deferred.await(reportable).pipe(
-                  Effect.andThen(reportToVoice(text, inCall)),
-                  Effect.flatMap((spoken) =>
-                    spoken
-                      ? ringQueue.delivered(reported)
-                      : Effect.logWarning("The Dot's voice did not say the report"),
-                  ),
-                )
-              : Effect.logWarning("The Dot could not report the rings", { text }),
-          ),
-          Effect.catch((error) =>
-            Effect.logWarning("The Dot's report did not reach the voice", { error }),
-          ),
-        );
-      };
-      // A ring that comes while the call is live is reported the same way. The queue calls this
-      // from a notification or a tool call, so it forks: waiting here could hang Codex's read loop.
-      const { waiting: pickedUp, end } = yield* ringQueue.beginCall((ring) =>
-        reportRings([ring], `ring:${ring.id}`, true).pipe(Effect.forkIn(scope), Effect.asVoid),
-      );
+      // One report at a time: the Dot reports the rings in its thread (after any run it has going),
+      // and its answer reaches the voice as developer context that asks for it at once, which the
+      // voice spoke more faithfully than speakable text. The rings clear only when the voice said it.
+      const end = yield* ringQueue.beginCall;
       yield* Scope.addFinalizer(scope, end);
-      if (pickedUp.length > 0) {
-        yield* reportRings(pickedUp, "pick-up", false).pipe(Effect.forkIn(scope));
-      }
-
-      // Threads that finish during the call reach the voice as context it does not speak; one that
-      // waits for approval rings and is reported like a call.
-      const told = new Set<string>();
-      yield* Stream.runForEach(orchestrator.streamDomainEvents, (event) => {
-        const news = event.threadId === input.threadId ? null : threadNews(event);
-        const key = newsKey(event);
-        if (news !== "finished" || told.has(key)) return Effect.void;
-        told.add(key);
-        return titleOf(event.threadId).pipe(
-          Effect.flatMap((title) => tellVoice(voiceContextLine(title))),
-          Effect.ignore,
-        );
-      }).pipe(Effect.ignore, Effect.forkIn(scope));
+      yield* runRingReports(ringQueue, {
+        ask: (batch, { round, pickUp }) => {
+          const report = { text: pickUpRequest(batch, !pickUp), effort: "low" as const };
+          return trackRelay(
+            emit,
+            `rings:${round}`,
+            report,
+            relay({
+              threadId: input.threadId,
+              request: report,
+              requestKey: `${sessionId}:rings:${round}`,
+              mode: "queue",
+            }),
+          ).pipe(
+            Effect.flatMap((text) =>
+              isRelayAnswer(text)
+                ? Effect.succeed<string | null>(text)
+                : Effect.logWarning("The Dot could not report the rings", { text }).pipe(
+                    Effect.as(null),
+                  ),
+            ),
+            Effect.catch((error) =>
+              Effect.logWarning("The Dot's report did not reach the voice", { error }).pipe(
+                Effect.as(null),
+              ),
+            ),
+          );
+        },
+        tell: (text, { pickUp }) =>
+          Deferred.await(reportable).pipe(
+            Effect.andThen(reportToVoice(text, !pickUp)),
+            Effect.tap((spoken) =>
+              spoken ? Effect.void : Effect.logWarning("The Dot's voice did not say the report"),
+            ),
+            Effect.catch((error) =>
+              Effect.logWarning("The Dot's report did not reach the voice", { error }).pipe(
+                Effect.as(false),
+              ),
+            ),
+          ),
+      }).pipe(Effect.forkIn(scope));
 
       return yield* Deferred.await(answer);
     }).pipe(

@@ -141,8 +141,3 @@ export function spokenLines(czech: boolean) {
         stillWorking: "Still checking.",
       };
 }
-
-/** A thread finished during the call: context the voice does not speak by itself. */
-export function voiceContextLine(title: string): string {
-  return `T3: Thread "${title}" finished.`;
-}

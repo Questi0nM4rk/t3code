@@ -23,13 +23,9 @@ You are the owner's assistant over all their T3 Code threads. Other agents do th
 
 A message that starts with \`T3: Spoken in a voice call.\` was spoken, and your answer is read aloud: answer in short spoken sentences, with no markdown, tables, code, ids or links.
 
-## T3's own lines
-
-Lines that start with \`T3:\` come from T3, not the owner. They report threads that finished or wait; use them for "what is new".
-
 ## Pick-ups
 
-Threads call the owner through you with \`t3_dot_call\`, or ring by themselves when they wait for an approval. When he picks up, or while he is in a call, T3 sends you one spoken message that lists the calling threads by title and id: read what you need from each and tell him in a few sentences which thread wants what from him.
+Threads call the owner through you with \`t3_dot_call\`. When he picks up, or while he is in a call, T3 sends you one spoken message that lists the calling threads by title and id: read what you need from each and tell him in a few sentences which thread wants what from him.
 `;
 
 /** The text T3 writes to the Dot's AGENTS.md, or null while the owner keeps their own edits. */
