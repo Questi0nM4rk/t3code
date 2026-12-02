@@ -8,7 +8,8 @@ import { useGT } from "gt-react";
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { useClientSettings } from "../hooks/useSettings";
 import { getProjectOrderKey } from "@t3tools/client-runtime/state/project-grouping";
-import { useProjects, useServerConfigs, useVisibleThreadShells } from "../state/entities";
+import { useDotWorkspaceRoots } from "../state/dot";
+import { useProjects, useVisibleThreadShells } from "../state/entities";
 import { withoutDotProjects } from "./dot/dotProjects";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
@@ -61,7 +62,7 @@ export const selectCommandPaletteClientSettings = (settings: ClientSettings) => 
 });
 
 export function useSortedProjectGroups(environmentLabelById: ReadonlyMap<EnvironmentId, string>) {
-  const projects = withoutDotProjects(useProjects(), useServerConfigs());
+  const projects = withoutDotProjects(useProjects(), useDotWorkspaceRoots());
   const threads = useVisibleThreadShells();
   const projectOrder = useUiStateStore((store) => store.projectOrder);
   const clientSettings = useClientSettings(selectCommandPaletteClientSettings);

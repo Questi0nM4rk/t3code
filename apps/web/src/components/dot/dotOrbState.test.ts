@@ -68,17 +68,17 @@ describe("orbSeed", () => {
 
 describe("withoutDotProjects", () => {
   const environmentId = EnvironmentId.make("env");
-  const configs = new Map([[environmentId, { dotWorkspaceRoot: "/home/.t3/dot" }]]);
+  const roots = new Map([[environmentId, new Set(["/home/.t3/dot", "/home/.t3/dot-6f1c"])]]);
 
-  it("hides the first Dot's folder and every other Dot's folder beside it", () => {
+  it("hides exactly the folders of the server's Dots", () => {
     const projects = [
       { environmentId, workspaceRoot: "/home/.t3/dot" },
       { environmentId, workspaceRoot: "/home/.t3/dot-6f1c" },
-      { environmentId, workspaceRoot: "/home/.t3/dotfiles" },
+      { environmentId, workspaceRoot: "/home/.t3/dot-gone" },
       { environmentId, workspaceRoot: "/work" },
     ];
-    expect(withoutDotProjects(projects, configs).map((p) => p.workspaceRoot)).toEqual([
-      "/home/.t3/dotfiles",
+    expect(withoutDotProjects(projects, roots).map((p) => p.workspaceRoot)).toEqual([
+      "/home/.t3/dot-gone",
       "/work",
     ]);
   });

@@ -744,11 +744,6 @@ export const ServerConfig = Schema.Struct({
   /** A secret request card may be answered with a secret provider reference. */
   secretRequestReferences: Schema.optionalKey(Schema.Boolean),
   scratchWorkspaceRoot: Schema.optionalKey(TrimmedNonEmptyString),
-  /**
-   * The first Dot's hidden folder; every other Dot's folder is `<dotWorkspaceRoot>-<id>`. Clients
-   * leave the projects in all of them out of project lists.
-   */
-  dotWorkspaceRoot: Schema.optionalKey(TrimmedNonEmptyString),
   newProjectsRoot: Schema.optionalKey(TrimmedNonEmptyString),
   /**
    * The latest stall long enough to notice, sent only for a few minutes after

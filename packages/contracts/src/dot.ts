@@ -34,11 +34,13 @@ export const DotVoiceSettings = Schema.Struct({
 });
 export type DotVoiceSettings = typeof DotVoiceSettings.Type;
 
+const DOT_PERSONALITY_MAX_LENGTH = 4000;
+
 export const DotSettings = Schema.Struct({
   name: TrimmedNonEmptyString,
   look: DotLook,
   /** Added to the Dot's AGENTS.md under the shared Dot instructions; empty adds nothing. */
-  personality: Schema.String,
+  personality: Schema.String.check(Schema.isMaxLength(DOT_PERSONALITY_MAX_LENGTH)),
   voice: DotVoiceSettings,
 });
 export type DotSettings = typeof DotSettings.Type;

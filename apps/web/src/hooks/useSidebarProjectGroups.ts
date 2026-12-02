@@ -8,17 +8,13 @@ import {
 import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
 import { useEnvironmentIdentities, usePrimaryEnvironmentId } from "../state/environments";
 import { withoutDotProjects } from "../components/dot/dotProjects";
-import {
-  useDelegatedUnderParent,
-  useProjects,
-  useQuietThreadShells,
-  useServerConfigs,
-} from "../state/entities";
+import { useDelegatedUnderParent, useProjects, useQuietThreadShells } from "../state/entities";
+import { useDotWorkspaceRoots } from "../state/dot";
 import { legacyProjectCwdPreferenceKey, useUiStateStore } from "../uiStateStore";
 import { useClientSettings } from "./useSettings";
 
 export function useSidebarProjectGroups() {
-  const projects = withoutDotProjects(useProjects(), useServerConfigs());
+  const projects = withoutDotProjects(useProjects(), useDotWorkspaceRoots());
   // Activity order lags a running thread's streaming ticks until its next
   // real change; reading every tick re-rendered the whole sidebar with it.
   const threads = useQuietThreadShells();

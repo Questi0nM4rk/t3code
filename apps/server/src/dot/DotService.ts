@@ -23,6 +23,7 @@ import {
 } from "@t3tools/contracts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { generateOrbLook, orbLookProblems, orbSeed } from "@t3tools/shared/orbLook";
 import type * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -152,8 +153,6 @@ export class DotService extends Context.Service<
     }) => Effect.Effect<"ringing" | "in-call", DotError>;
     /** The rings that wait, as the whole list on every change. */
     readonly rings: Stream.Stream<ReadonlyArray<DotRing>, DotError>;
-    /** The first Dot's folder; every other Dot's folder sits beside it as `<workspaceRoot>-<id>`. */
-    readonly workspaceRoot: string;
   }
 >()("t3/dot/DotService") {}
 
@@ -171,10 +170,13 @@ const make = Effect.gen(function* () {
   yield* Effect.addFinalizer(() => calls.stopAll);
   const ringQueue = yield* makeDotRingQueue(random.uuidV4());
 
+  // The first Dot's folder; every other Dot's folder sits beside it as `<workspaceRoot>-<id>`.
   const workspaceRoot = path.join(config.baseDir, "dot");
   const dotsFile = path.join(config.baseDir, "dots.json");
-  // One writer at a time for the Dots, their folders, projects and threads.
+  // One writer at a time for the list and dots.json, held only for that; slow work (a launch, a
+  // dispatch, a thread walk) runs under the one Dot's own lock instead.
   const storeLock = yield* Semaphore.make(1);
+  const dotLocks = yield* KeyedLock.make<DotId>();
   const dots = yield* SubscriptionRef.make<ReadonlyArray<Dot>>([]);
   let loaded = false;
   const setupFailed = (cause: unknown) =>
@@ -320,17 +322,11 @@ const make = Effect.gen(function* () {
     return list;
   });
 
-  /** Runs one change of the Dots alone, on the loaded list. */
-  const withDots = <A, E>(
-    name: string,
-    f: (list: ReadonlyArray<Dot>) => Effect.Effect<A, E>,
-  ): Effect.Effect<A, DotError> =>
-    load.pipe(
-      Effect.flatMap(f),
-      storeLock.withPermits(1),
-      Effect.mapError(setupFailed),
-      Effect.withSpan(`DotService.${name}`),
-    );
+  /** Runs one change of the Dots on the loaded list, holding the store only for the file write. */
+  const withStore = <A, E, R>(f: (list: ReadonlyArray<Dot>) => Effect.Effect<A, E, R>) =>
+    load.pipe(Effect.flatMap(f), storeLock.withPermits(1));
+
+  const current = load.pipe(storeLock.withPermits(1));
 
   const find = (list: ReadonlyArray<Dot>, dotId: DotId) => {
     const dot = list.find((candidate) => candidate.id === dotId);
@@ -339,62 +335,87 @@ const make = Effect.gen(function* () {
       : Effect.succeed(dot);
   };
 
-  const replace = (list: ReadonlyArray<Dot>, dot: Dot) =>
-    list.map((candidate) => (candidate.id === dot.id ? dot : candidate));
+  const findDot = (dotId: DotId) => current.pipe(Effect.flatMap((list) => find(list, dotId)));
 
   const checkLook = (settings: DotSettings) =>
     orbLookProblems(settings.look).length === 0
       ? Effect.void
       : Effect.fail(new DotError({ reason: "invalid-look" }));
 
-  /** Writes the Dot's AGENTS.md and makes its project and one thread when they are missing. */
-  const ensureUnlocked = Effect.fn("DotService.ensureDot")(function* (dot: Dot) {
-    yield* writeAgentsFile(dot);
-    const projectId = dot.projectId ?? (yield* ensureProject(dot));
-    const threadId =
-      dot.threadId ?? (yield* dotThreadOf(projectId)) ?? (yield* launchThread(dot, projectId));
-    return { ...dot, projectId, threadId };
-  });
-
-  const ensure = (input: DotIdInput) =>
-    withDots("ensure", (list) =>
+  /**
+   * Writes the Dot's AGENTS.md and finds its project and live thread, as the single Dot did on
+   * every call: the stored thread while it is live, else the project's live thread, else a new
+   * one. One Dot at a time, so concurrent calls make one project and one thread.
+   */
+  const ensureDot = (dotId: DotId) =>
+    dotLocks.withLock(
+      dotId,
       Effect.gen(function* () {
-        const dot = yield* find(list, input.dotId);
-        const ensured = yield* ensureUnlocked(dot);
-        if (ensured.projectId !== dot.projectId || ensured.threadId !== dot.threadId) {
-          yield* save(replace(list, ensured));
+        const dot = yield* findDot(dotId);
+        yield* writeAgentsFile(dot);
+        const projectId = yield* ensureProject(dot);
+        const live = yield* threads.listProjectThreads({ projectId, includeSubagents: false });
+        const threadId =
+          live.find((thread) => thread.id === dot.threadId)?.id ??
+          live.at(0)?.id ??
+          (yield* launchThread(dot, projectId));
+        if (projectId !== dot.projectId || threadId !== dot.threadId) {
+          // Only the ids change, and only on a Dot that still exists.
+          yield* withStore((list) =>
+            list.some((candidate) => candidate.id === dotId)
+              ? save(
+                  list.map((candidate) =>
+                    candidate.id === dotId ? { ...candidate, projectId, threadId } : candidate,
+                  ),
+                )
+              : Effect.void,
+          );
         }
-        return {
-          projectId: ensured.projectId,
-          threadId: ensured.threadId,
-        } satisfies DotEnsureResult;
+        return { projectId, threadId } satisfies DotEnsureResult;
       }),
     );
 
-  const create = (input: DotCreateInput) =>
-    withDots("create", (list) =>
-      Effect.gen(function* () {
-        yield* checkLook(input);
-        const id = DotId.make(yield* random.uuidV4());
-        const dot = yield* ensureUnlocked({
+  const ensure = (input: DotIdInput) =>
+    ensureDot(input.dotId).pipe(Effect.mapError(setupFailed), Effect.withSpan("DotService.ensure"));
+
+  // The record is saved first; its project and thread then come from the same path as `ensure`,
+  // so a failure there is healed by the next `ensure`, never repeated as an orphan.
+  const create = Effect.fn("DotService.create")(function* (input: DotCreateInput) {
+    yield* checkLook(input);
+    const id = DotId.make(yield* random.uuidV4());
+    yield* withStore((list) =>
+      save([
+        ...list,
+        {
           ...input,
           id,
           workspaceRoot: `${workspaceRoot}-${id}`,
           projectId: null,
           threadId: null,
-        });
-        yield* save([...list, dot]);
-        return dot;
+        },
+      ]),
+    );
+    yield* ensureDot(id);
+    return yield* findDot(id);
+  }, Effect.mapError(setupFailed));
+
+  // The record is saved first; AGENTS.md and the thread's model selection then follow from it.
+  const update = Effect.fn("DotService.update")(function* (input: DotUpdateInput) {
+    yield* checkLook(input);
+    const { dotId, ...settings } = input;
+    const before = yield* withStore((list) =>
+      Effect.gen(function* () {
+        const found = yield* find(list, dotId);
+        yield* save(
+          list.map((candidate) => (candidate.id === dotId ? { ...found, ...settings } : candidate)),
+        );
+        return found;
       }),
     );
-
-  const update = (input: DotUpdateInput) =>
-    withDots("update", (list) =>
+    return yield* dotLocks.withLock(
+      dotId,
       Effect.gen(function* () {
-        yield* checkLook(input);
-        const { dotId, ...settings } = input;
-        const before = yield* find(list, dotId);
-        const dot: Dot = { ...before, ...settings };
+        const dot = yield* findDot(dotId);
         yield* writeAgentsFile(dot);
         if (dot.threadId !== null && threadSettingsChanged(before.voice, dot.voice)) {
           const { thread } = yield* threads.getThreadRecords(dot.threadId, []);
@@ -405,36 +426,45 @@ const make = Effect.gen(function* () {
             modelSelection: withDotVoice(thread.modelSelection, dot.voice),
           });
         }
-        yield* save(replace(list, dot));
         return dot;
       }),
     );
+  }, Effect.mapError(setupFailed));
 
+  // The record goes first, so a failure after it leaves no Dot that cannot call; an archived
+  // thread stays archived.
   const remove = (input: DotIdInput) =>
-    withDots("remove", (list) =>
-      Effect.gen(function* () {
-        const dot = yield* find(list, input.dotId);
-        if (dot.threadId !== null) {
-          yield* threads.dispatch({
-            type: "thread.archive",
-            commandId: CommandId.make(`dot-archive:${yield* random.uuidV4()}`),
+    dotLocks
+      .withLock(
+        input.dotId,
+        Effect.gen(function* () {
+          const dot = yield* withStore((list) =>
+            Effect.gen(function* () {
+              const found = yield* find(list, input.dotId);
+              yield* save(list.filter((candidate) => candidate.id !== found.id));
+              return found;
+            }),
+          );
+          if (dot.threadId !== null) {
+            const { thread } = yield* threads.getThreadRecords(dot.threadId, []);
+            if (thread.archivedAt === null) {
+              yield* threads.dispatch({
+                type: "thread.archive",
+                commandId: CommandId.make(`dot-archive:${yield* random.uuidV4()}`),
+                threadId: dot.threadId,
+              });
+            }
+          }
+          yield* Effect.logInfo("Dot deleted, its thread archived", {
+            dotId: dot.id,
             threadId: dot.threadId,
           });
-        }
-        yield* save(list.filter((candidate) => candidate.id !== dot.id));
-        yield* Effect.logInfo("Dot deleted, its thread archived", {
-          dotId: dot.id,
-          threadId: dot.threadId,
-        });
-      }),
-    );
+        }),
+      )
+      .pipe(Effect.mapError(setupFailed), Effect.withSpan("DotService.remove"));
 
   const list: Stream.Stream<ReadonlyArray<Dot>, DotError> = Stream.unwrap(
-    load.pipe(
-      storeLock.withPermits(1),
-      Effect.mapError(setupFailed),
-      Effect.as(SubscriptionRef.changes(dots)),
-    ),
+    current.pipe(Effect.mapError(setupFailed), Effect.as(SubscriptionRef.changes(dots))),
   );
 
   const titleOf = (threadId: ThreadId) =>
@@ -444,7 +474,7 @@ const make = Effect.gen(function* () {
     readonly threadId: ThreadId;
     readonly message: string;
   }) {
-    const known = yield* load.pipe(storeLock.withPermits(1), Effect.mapError(setupFailed));
+    const known = yield* current.pipe(Effect.mapError(setupFailed));
     const dotThreadIds = known.flatMap((dot) => (dot.threadId === null ? [] : [dot.threadId]));
     const title = yield* titleOf(input.threadId).pipe(Effect.mapError(setupFailed));
     return yield* ringQueue.call({ ...input, title, dotThreadIds });
@@ -483,10 +513,7 @@ const make = Effect.gen(function* () {
   const startCall = Effect.fn("DotService.startCall")(function* (input: DotCallStartInput) {
     // A call speaks into the called Dot's one thread, and runs in that Dot's folder.
     const { threadId: dotThreadId } = yield* ensure({ dotId: input.dotId });
-    const dotRoot = (yield* SubscriptionRef.get(dots)).find(
-      (dot) => dot.id === input.dotId,
-    )?.workspaceRoot;
-    if (dotRoot === undefined) return yield* new DotError({ reason: "not-found" });
+    const dotRoot = (yield* findDot(input.dotId).pipe(Effect.mapError(setupFailed))).workspaceRoot;
     const records = yield* threads
       .getThreadRecords(dotThreadId, ["messages"])
       .pipe(Effect.mapError(setupFailed));
@@ -768,7 +795,6 @@ const make = Effect.gen(function* () {
     callEvents,
     ring,
     rings,
-    workspaceRoot,
   });
 });
 
