@@ -459,7 +459,9 @@ const make = Effect.gen(function* () {
       yield* client.handleServerNotification("turn/started", (payload) => {
         if (payload.threadId !== realtimeThreadId || !ackDue) return Effect.void;
         ackDue = false;
-        return say(lines.ack);
+        // A notification handler runs on the loop that reads Codex's output, so awaiting a request
+        // here waits for a response only that loop can read: the call went silent for good.
+        return say(lines.ack).pipe(Effect.forkIn(scope), Effect.asVoid);
       });
       // Registered before the realtime session starts, the only source of tool calls.
       yield* client.handleServerRequest("item/tool/call", (payload) => {
