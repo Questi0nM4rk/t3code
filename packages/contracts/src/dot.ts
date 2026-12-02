@@ -64,8 +64,8 @@ export const DotRing = Schema.Struct({
   id: Schema.String,
   threadId: ThreadId,
   title: Schema.String,
-  /** The thread's own words from `t3_dot_call`; null while it waits for an approval. */
-  message: Schema.NullOr(Schema.String),
+  /** The thread's own words from `t3_dot_call`. */
+  message: Schema.String,
 });
 export type DotRing = typeof DotRing.Type;
 
