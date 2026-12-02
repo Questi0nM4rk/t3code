@@ -17,12 +17,19 @@ export const dotList = createEnvironmentRpcSubscriptionAtomFamily(connectionAtom
   tag: WS_METHODS.dotList,
 });
 
-/** Every Dot's folder, by environment, from the live Dot lists: the projects that lists hide. */
+/**
+ * Every Dot's folder, by environment: the projects that lists hide. The server config names the
+ * Dots it loaded with, so nothing shows before the live list arrives or while it fails; the live
+ * list adds the Dots made since.
+ */
 const dotWorkspaceRootsAtom = Atom.make((get) => {
   const roots = new Map<EnvironmentId, ReadonlySet<string>>();
-  for (const environmentId of get(environmentPresentations.serverConfigsAtom).keys()) {
+  for (const [environmentId, config] of get(environmentPresentations.serverConfigsAtom)) {
     const dots = AsyncResult.getOrElse(get(dotList({ environmentId, input: {} })), () => []);
-    roots.set(environmentId, new Set(dots.map((dot) => dot.workspaceRoot)));
+    roots.set(
+      environmentId,
+      new Set([...(config.dotWorkspaceRoots ?? []), ...dots.map((dot) => dot.workspaceRoot)]),
+    );
   }
   return roots;
 }).pipe(Atom.withLabel("environment-dot-workspace-roots"));

@@ -7,6 +7,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProviderModel,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -14,6 +15,7 @@ import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { generateOrbLook } from "@t3tools/shared/orbLook";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -156,6 +158,41 @@ const buildDotService = Layer.build(DotService.layer).pipe(
   Effect.map((context) => Context.get(context, DotService.DotService)),
 );
 
+/** A DotService whose first model-selection dispatch is lost, as a dropped command would be. */
+const buildDotServiceLosingFirstModelDispatch = Effect.gen(function* () {
+  const real = yield* ThreadManagementService.ThreadManagementService;
+  let lose = true;
+  const threads = ThreadManagementService.ThreadManagementService.of({
+    ...real,
+    dispatch: (command) => {
+      if (command.type !== "thread.model-selection.set" || !lose) return real.dispatch(command);
+      lose = false;
+      return Effect.die(new Error("the model selection was lost"));
+    },
+  });
+  return yield* Layer.build(
+    DotService.layer.pipe(
+      Layer.provide(Layer.succeed(ThreadManagementService.ThreadManagementService, threads)),
+    ),
+  ).pipe(Effect.map((context) => Context.get(context, DotService.DotService)));
+});
+
+const archive = (threadId: ThreadId) =>
+  Effect.flatMap(ThreadManagementService.ThreadManagementService, (threads) =>
+    threads.dispatch({
+      type: "thread.archive",
+      commandId: CommandId.make(`test-archive:${threadId}`),
+      threadId,
+    }),
+  );
+
+const jeffSettings = {
+  name: "Jeff",
+  look: generateOrbLook(7),
+  personality: "You are Jeff.",
+  voice: {},
+};
+
 const firstList = (dot: DotService.DotService["Service"]) =>
   Stream.runHead(dot.list).pipe(Effect.map(Option.getOrThrow));
 
@@ -246,5 +283,65 @@ it.effect("deletes a Dot by archiving its thread and removing its record", () =>
     assert.isFalse(listed.some((candidate) => candidate.id === jeff.id));
     const { thread } = yield* threads.getThreadRecords(jeff.threadId!, []);
     assert.isNotNull(thread.archivedAt);
+  }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
+);
+
+it.effect("heals an archived stored thread: ensure stores a live thread", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const dot = yield* buildDotService;
+    const jeff = yield* dot.create(jeffSettings);
+    yield* archive(jeff.threadId!);
+
+    const ensured = yield* dot.ensure({ dotId: jeff.id });
+
+    assert.notStrictEqual(ensured.threadId, jeff.threadId);
+    const live = yield* threads.listProjectThreads({
+      projectId: ensured.projectId,
+      includeSubagents: false,
+    });
+    assert.deepStrictEqual(
+      live.map((thread) => thread.id),
+      [ensured.threadId],
+    );
+    const stored = (yield* firstList(dot)).find((candidate) => candidate.id === jeff.id);
+    assert.strictEqual(stored!.threadId, ensured.threadId);
+  }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
+);
+
+it.effect("deletes a Dot whose thread is archived already", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const dot = yield* buildDotService;
+    const jeff = yield* dot.create(jeffSettings);
+    yield* archive(jeff.threadId!);
+
+    yield* dot.remove({ dotId: jeff.id });
+
+    const listed = yield* firstList(dot);
+    assert.isFalse(listed.some((candidate) => candidate.id === jeff.id));
+    const { thread } = yield* threads.getThreadRecords(jeff.threadId!, []);
+    assert.isNotNull(thread.archivedAt);
+  }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
+);
+
+it.effect("reconciles the thread's model when an update is retried after a lost dispatch", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const dot = yield* buildDotServiceLosingFirstModelDispatch;
+    const jeff = yield* dot.create(jeffSettings);
+    const modelOf = (threadId: ThreadId) =>
+      threads
+        .getThreadRecords(threadId, [])
+        .pipe(Effect.map(({ thread }) => thread.modelSelection.model));
+    const before = yield* modelOf(jeff.threadId!);
+    const update = dot.update({ ...jeffSettings, dotId: jeff.id, voice: { model: "gpt-6-sol" } });
+
+    const lost = yield* Effect.exit(update);
+    assert.isTrue(Exit.isFailure(lost));
+    assert.strictEqual(yield* modelOf(jeff.threadId!), before);
+
+    yield* update;
+    assert.strictEqual(yield* modelOf(jeff.threadId!), "gpt-6-sol");
   }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
 );
