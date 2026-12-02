@@ -68,6 +68,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { buildUnavailableProviderSnapshot } from "../provider/unavailableProviderSnapshot.ts";
+import { HiddenDotProjects } from "../dot/dotThreads.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -5388,6 +5389,30 @@ describe("OrchestratorMcpService thread list", () => {
         ],
       );
     }).pipe(Effect.provide(service)),
+  );
+
+  it.effect("never lists a thread of a Dot, also when its project is named", () =>
+    Effect.gen(function* () {
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const all = yield* mcp.listThreads(client, { allProjects: true, snoozed: true });
+      assert.deepStrictEqual(
+        all.threads.map((thread) => thread.threadId),
+        ["thread:b-snoozed"],
+      );
+      const named = yield* mcp.listThreads(client, { projectId: ProjectId.make("project:a") });
+      assert.deepStrictEqual(named.threads, []);
+    }).pipe(
+      Effect.provide(
+        service.pipe(
+          Layer.provide(
+            Layer.succeed(
+              HiddenDotProjects,
+              Effect.succeed(new Set([ProjectId.make("project:a")])),
+            ),
+          ),
+        ),
+      ),
+    ),
   );
 
   it.effect("refuses a projectId that names no project", () =>

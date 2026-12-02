@@ -286,6 +286,20 @@ it.effect("deletes a Dot by archiving its thread and removing its record", () =>
   }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
 );
 
+it.effect("keeps naming a deleted Dot's project and folder, also after a restart", () =>
+  Effect.gen(function* () {
+    const dot = yield* buildDotService;
+    const jeff = yield* dot.create(jeffSettings);
+
+    yield* dot.remove({ dotId: jeff.id });
+
+    for (const service of [dot, yield* buildDotService]) {
+      assert.isTrue((yield* service.hiddenProjectIds).has(jeff.projectId!));
+      assert.include(yield* service.workspaceRoots, jeff.workspaceRoot);
+    }
+  }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
+);
+
 it.effect("heals an archived stored thread: ensure stores a live thread", () =>
   Effect.gen(function* () {
     const threads = yield* ThreadManagementService.ThreadManagementService;

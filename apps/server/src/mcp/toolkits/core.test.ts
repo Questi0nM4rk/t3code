@@ -49,6 +49,7 @@ import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import { HiddenDotProjects } from "../../dot/dotThreads.ts";
 import * as ThreadSearch from "../../orchestration-v2/ThreadSearch.ts";
 import * as PreviewBrowser from "../../preview/PreviewBrowser.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
@@ -907,6 +908,55 @@ it.effect("search names the calling thread, so an agent can tell its own match a
                   threadId: id,
                   projectId: ProjectId.make("project:mcp-test"),
                   title: "Release notes",
+                  source: "title" as const,
+                  snippet: "",
+                  messageCreatedAt: null,
+                })),
+              }),
+          }),
+        ),
+        Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
+        Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
+        Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
+        Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+      ),
+    ),
+  ),
+);
+
+it.effect("search never returns a thread of a Dot", () =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const found = yield* server
+      .callTool({ name: "t3_thread_search", arguments: { query: "dot" } })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, client),
+        Effect.provideService(
+          HiddenDotProjects,
+          Effect.succeed(new Set([ProjectId.make("project:dot")])),
+        ),
+      );
+    expect(found.structuredContent).toMatchObject({
+      matches: [{ threadId: "normal-thread" }],
+    });
+  }).pipe(
+    Effect.provide(
+      McpHttpServer.layerThreadToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+        Layer.provide(
+          Layer.mock(ThreadSearch.ThreadSearch)({
+            searchThreads: () =>
+              Effect.succeed({
+                matches: [
+                  ["dot-thread", "project:dot"],
+                  ["normal-thread", "project:mcp-test"],
+                ].map(([id, projectId]) => ({
+                  threadId: ThreadId.make(id!),
+                  projectId: ProjectId.make(projectId!),
+                  title: "Dot",
                   source: "title" as const,
                   snippet: "",
                   messageCreatedAt: null,

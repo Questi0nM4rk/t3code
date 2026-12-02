@@ -17,19 +17,28 @@ export const dotList = createEnvironmentRpcSubscriptionAtomFamily(connectionAtom
   tag: WS_METHODS.dotList,
 });
 
+// A folder stays hidden once seen: a Dot deleted since the config loaded leaves the live list, but
+// its project and archived thread stay Dot data.
+const seenDotRoots = new Map<EnvironmentId, Set<string>>();
+
 /**
- * Every Dot's folder, by environment: the projects that lists hide. The server config names the
- * Dots it loaded with, so nothing shows before the live list arrives or while it fails; the live
- * list adds the Dots made since.
+ * Every Dot's folder, deleted Dots included, by environment: the projects that lists hide. The
+ * server config names the Dots it loaded with, so nothing shows before the live list arrives or
+ * while it fails; the live list adds the Dots made since.
  */
 const dotWorkspaceRootsAtom = Atom.make((get) => {
   const roots = new Map<EnvironmentId, ReadonlySet<string>>();
   for (const [environmentId, config] of get(environmentPresentations.serverConfigsAtom)) {
     const dots = AsyncResult.getOrElse(get(dotList({ environmentId, input: {} })), () => []);
-    roots.set(
-      environmentId,
-      new Set([...(config.dotWorkspaceRoots ?? []), ...dots.map((dot) => dot.workspaceRoot)]),
-    );
+    const seen = seenDotRoots.get(environmentId) ?? new Set<string>();
+    for (const root of [
+      ...(config.dotWorkspaceRoots ?? []),
+      ...dots.map((dot) => dot.workspaceRoot),
+    ]) {
+      seen.add(root);
+    }
+    seenDotRoots.set(environmentId, seen);
+    roots.set(environmentId, new Set(seen));
   }
   return roots;
 }).pipe(Atom.withLabel("environment-dot-workspace-roots"));

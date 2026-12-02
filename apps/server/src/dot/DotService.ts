@@ -50,6 +50,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import { withCodexAppServerClient } from "../provider/CodexProvider.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import { agentsFileToWrite } from "./dotAgentsFile.ts";
+import { HiddenDotProjects } from "./dotThreads.ts";
 import { makeDotCalls, runCallSetup, sayWhileSlow, trackRelay } from "./DotCalls.ts";
 import {
   DOT_RELAY_INSTRUCTIONS,
@@ -83,8 +84,13 @@ const decodeStartedThread = Schema.decodeUnknownEffect(
   Schema.Struct({ thread: Schema.Struct({ id: Schema.String }) }),
 );
 
-/** `<T3 home>/dots.json`: every Dot, in the order the owner made them. */
-const DotsFileJson = Schema.fromJsonString(Schema.Struct({ dots: Schema.Array(Dot) }));
+/**
+ * `<T3 home>/dots.json`: every Dot, in the order the owner made them, and the Dots they deleted.
+ * A deleted Dot's project and archived thread stay Dot data, so its record stays to name them.
+ */
+const DotsFileJson = Schema.fromJsonString(
+  Schema.Struct({ dots: Schema.Array(Dot), deleted: Schema.optionalKey(Schema.Array(Dot)) }),
+);
 const decodeDotsFile = Schema.decodeUnknownEffect(DotsFileJson);
 const encodeDotsFile = Schema.encodeEffect(DotsFileJson);
 
@@ -161,10 +167,16 @@ export class DotService extends Context.Service<
     /** The rings that wait, as the whole list on every change. */
     readonly rings: Stream.Stream<ReadonlyArray<DotRing>, DotError>;
     /**
-     * Every Dot's folder, for the server config, so clients hide Dot projects before `list`
-     * arrives. Empty while the Dots cannot be read; `list` reports that failure.
+     * Every Dot's folder, deleted Dots included, for the server config, so clients hide Dot
+     * projects before `list` arrives. Empty while the Dots cannot be read; `list` reports that
+     * failure.
      */
     readonly workspaceRoots: Effect.Effect<ReadonlyArray<string>>;
+    /**
+     * The projects of every Dot, deleted Dots included: thread lists and searches leave their
+     * threads out. Empty while the Dots cannot be read; `list` reports that failure.
+     */
+    readonly hiddenProjectIds: Effect.Effect<ReadonlySet<ProjectId>>;
   }
 >()("t3/dot/DotService") {}
 
@@ -190,6 +202,7 @@ const make = Effect.gen(function* () {
   const storeLock = yield* Semaphore.make(1);
   const dotLocks = yield* KeyedLock.make<DotId>();
   const dots = yield* SubscriptionRef.make<ReadonlyArray<Dot>>([]);
+  let deleted: ReadonlyArray<Dot> = [];
   let loaded = false;
   const setupFailed = (cause: unknown) =>
     isDotError(cause) ? cause : new DotError({ reason: "setup", cause });
@@ -313,11 +326,16 @@ const make = Effect.gen(function* () {
     return [first];
   });
 
-  const save = (list: ReadonlyArray<Dot>) =>
-    encodeDotsFile({ dots: list }).pipe(
+  const save = (list: ReadonlyArray<Dot>, removed: ReadonlyArray<Dot> = deleted) =>
+    encodeDotsFile({ dots: list, deleted: removed }).pipe(
       Effect.flatMap((contents) => writeFileStringAtomically({ filePath: dotsFile, contents })),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
+      Effect.andThen(
+        Effect.sync(() => {
+          deleted = removed;
+        }),
+      ),
       Effect.andThen(SubscriptionRef.set(dots, list)),
     );
 
@@ -327,8 +345,10 @@ const make = Effect.gen(function* () {
     const text = yield* fileSystem
       .readFileString(dotsFile)
       .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
-    const list = text === null ? yield* migrate : (yield* decodeDotsFile(text)).dots;
-    if (text === null) yield* save(list);
+    const file = text === null ? null : yield* decodeDotsFile(text);
+    const list = file === null ? yield* migrate : file.dots;
+    deleted = file?.deleted ?? [];
+    if (file === null) yield* save(list);
     else yield* SubscriptionRef.set(dots, list);
     loaded = true;
     return list;
@@ -453,7 +473,10 @@ const make = Effect.gen(function* () {
           const dot = yield* withStore((list) =>
             Effect.gen(function* () {
               const found = yield* find(list, input.dotId);
-              yield* save(list.filter((candidate) => candidate.id !== found.id));
+              yield* save(
+                list.filter((candidate) => candidate.id !== found.id),
+                [...deleted, found],
+              );
               return found;
             }),
           );
@@ -483,12 +506,22 @@ const make = Effect.gen(function* () {
     current.pipe(Effect.mapError(setupFailed), Effect.as(SubscriptionRef.changes(dots))),
   );
 
-  const workspaceRoots = current.pipe(
-    Effect.map((loaded) => loaded.map((dot) => dot.workspaceRoot)),
+  // Every Dot, deleted ones too, for what hides Dot data; empty while the Dots cannot be read.
+  const everyDot = current.pipe(
+    Effect.map((live) => [...live, ...deleted]),
     Effect.catch((error) =>
-      Effect.logWarning("The Dots could not be read for the server config", { error }).pipe(
+      Effect.logWarning("The Dots could not be read to hide their data", { error }).pipe(
         Effect.as([]),
       ),
+    ),
+  );
+
+  const workspaceRoots = everyDot.pipe(Effect.map((all) => all.map((dot) => dot.workspaceRoot)));
+
+  const hiddenProjectIds = everyDot.pipe(
+    Effect.map(
+      (all): ReadonlySet<ProjectId> =>
+        new Set(all.flatMap((dot) => (dot.projectId === null ? [] : [dot.projectId]))),
     ),
   );
 
@@ -821,7 +854,13 @@ const make = Effect.gen(function* () {
     ring,
     rings,
     workspaceRoots,
+    hiddenProjectIds,
   });
 });
 
-export const layer = Layer.effect(DotService, make);
+export const layer = Layer.effect(
+  HiddenDotProjects,
+  Effect.gen(function* () {
+    return (yield* DotService).hiddenProjectIds;
+  }),
+).pipe(Layer.provideMerge(Layer.effect(DotService, make)));

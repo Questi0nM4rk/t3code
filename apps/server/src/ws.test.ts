@@ -76,6 +76,7 @@ import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRe
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as DotService from "./dot/DotService.ts";
+import { HiddenDotProjects } from "./dot/dotThreads.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
@@ -809,6 +810,64 @@ it.effect("shell snapshots omit idle children and older settled threads only on 
     assert.deepEqual(withoutOld?.olderSettled?.counts, [
       { projectId: ProjectId.make("project"), count: 2 },
     ]);
+  }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
+);
+
+it.effect("shell snapshots leave out the threads of a Dot's project", () =>
+  Effect.gen(function* () {
+    const shell = (id: string, projectId: string) =>
+      ({
+        id: ThreadId.make(id),
+        projectId,
+        archivedAt: null,
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: ThreadId.make(id),
+        },
+      }) as unknown as OrchestrationV2ThreadShell;
+    const threads = [shell("normal", "project"), shell("dot", "dot-project")];
+    const snapshot = yield* subscribeOrchestrationV2Shell({}).pipe(
+      Effect.flatMap((stream) => stream.pipe(Stream.take(1), Stream.runCollect)),
+      Effect.map(([item]) => (item?.kind === "snapshot" ? item.snapshot : null)),
+      Effect.provideService(
+        HiddenDotProjects,
+        Effect.succeed(new Set([ProjectId.make("dot-project")])),
+      ),
+      Effect.provideService(ThreadManagement.ThreadManagementService, {
+        listActiveShellIndex: () => Effect.succeed([]),
+        readShellSnapshot: () =>
+          Effect.succeed(
+            Effect.succeed({
+              schemaVersion: 1,
+              snapshotSequence: 0,
+              threads,
+              archivedThreads: [],
+            }),
+          ),
+      } as unknown as ThreadManagement.ThreadManagementService["Service"]),
+      Effect.provideService(ProjectStore.ProjectStoreV2, {
+        listShells: () => Effect.succeed([]),
+      } as unknown as ProjectStore.ProjectStoreV2["Service"]),
+      Effect.provideService(ProjectService.ProjectService, {
+        getShell: () => Effect.succeedNone,
+      } as unknown as ProjectService.ProjectService["Service"]),
+      Effect.provideServiceEffect(
+        ProjectEnrichment.ProjectEnrichmentService,
+        PubSub.unbounded().pipe(
+          Effect.map(
+            (changes) =>
+              ({
+                subscribeChanges: PubSub.subscribe(changes),
+              }) as unknown as ProjectEnrichment.ProjectEnrichmentService["Service"],
+          ),
+        ),
+      ),
+    );
+    assert.deepEqual(
+      snapshot?.threads.map((thread) => thread.id),
+      ["normal"],
+    );
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
