@@ -3331,6 +3331,13 @@ it.effect("SQL list older settled threads below a cursor", () =>
       threadIds: [],
       counts: [{ projectId: ProjectId.make("project:b"), count: 1 }],
     });
+    // An excluded project is left out before the limit, so a page keeps its full size.
+    const withoutA = yield* store.listOlderSettledThreads({
+      before,
+      excludedProjectIds: [ProjectId.make("project:a")],
+      limit: 1,
+    });
+    assert.deepEqual(withoutA.threadIds, [id("d")]);
   }).pipe(Effect.provide(layerTest)),
 );
 

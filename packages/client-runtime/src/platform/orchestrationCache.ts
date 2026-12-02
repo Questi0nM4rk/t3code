@@ -9,7 +9,9 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-export const ORCHESTRATION_CACHE_SCHEMA_VERSION = 3 as const;
+// 4: the server no longer sends Dot threads, so a cache from before may hold their rows. It is
+// discarded, and the next connect loads a snapshot instead of resuming from those rows.
+export const ORCHESTRATION_CACHE_SCHEMA_VERSION = 4 as const;
 // Older caches may contain human turns that bypassed server history budgets.
 export const ORCHESTRATION_THREAD_CACHE_SCHEMA_VERSION = 5 as const;
 

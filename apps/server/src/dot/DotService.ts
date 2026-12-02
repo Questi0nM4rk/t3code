@@ -510,13 +510,22 @@ const make = Effect.gen(function* () {
   );
 
   // Every Dot, deleted ones too, for what hides Dot data; empty while the Dots cannot be read.
+  // Asked for on every shell batch, so a failure is logged once, until the Dots read again.
+  let unreadableLogged = false;
   const everyDot = current.pipe(
-    Effect.map((live) => [...live, ...deleted]),
-    Effect.catch((error) =>
-      Effect.logWarning("The Dots could not be read to hide their data", { error }).pipe(
-        Effect.as([]),
-      ),
-    ),
+    Effect.map((live): ReadonlyArray<Dot> => {
+      unreadableLogged = false;
+      return [...live, ...deleted];
+    }),
+    Effect.catch((error) => {
+      const logged = unreadableLogged;
+      unreadableLogged = true;
+      return (
+        logged
+          ? Effect.void
+          : Effect.logWarning("The Dots could not be read to hide their data", { error })
+      ).pipe(Effect.as<ReadonlyArray<Dot>>([]));
+    }),
   );
 
   const workspaceRoots = everyDot.pipe(Effect.map((all) => all.map((dot) => dot.workspaceRoot)));

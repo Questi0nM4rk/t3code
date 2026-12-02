@@ -47,6 +47,7 @@ import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as DotService from "./DotService.ts";
+import { HiddenDotProjects } from "./dotThreads.ts";
 // Recorded from a live dev server: the Codex provider's model snapshot, as the Dot reads it.
 import codexModels from "./fixtures/codex-models.json" with { type: "json" };
 
@@ -297,6 +298,18 @@ it.effect("keeps naming a deleted Dot's project and folder, also after a restart
       assert.isTrue((yield* service.hiddenProjectIds).has(jeff.projectId!));
       assert.include(yield* service.workspaceRoots, jeff.workspaceRoot);
     }
+  }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
+);
+
+it.effect("its layer provides the Dots' projects to the thread lists", () =>
+  Effect.gen(function* () {
+    const context = yield* Layer.build(DotService.layer);
+    const dot = Context.get(context, DotService.DotService);
+    const jeff = yield* dot.create(jeffSettings);
+
+    const hidden = yield* Context.get(context, HiddenDotProjects);
+
+    assert.isTrue(hidden.has(jeff.projectId!));
   }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
 );
 

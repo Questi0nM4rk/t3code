@@ -17,8 +17,10 @@ export const dotList = createEnvironmentRpcSubscriptionAtomFamily(connectionAtom
   tag: WS_METHODS.dotList,
 });
 
-// A folder stays hidden once seen: a Dot deleted since the config loaded leaves the live list, but
-// its project and archived thread stay Dot data.
+// A folder stays hidden once seen. The server config names the Dots only as it loaded, and a Dot
+// made and deleted since then is in neither the config nor the live list, but its project stays
+// Dot data. The server sends every project, so this client memory is what hides it; like the
+// other thread atoms it keeps what it has seen and only adds.
 const seenDotRoots = new Map<EnvironmentId, Set<string>>();
 
 /**

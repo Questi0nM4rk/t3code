@@ -17,7 +17,11 @@ import {
   failEnvironmentNotFound,
   requireEnvironmentScope,
 } from "../auth/http.ts";
-import { HiddenDotProjects, readingWithoutDotThreads } from "../dot/dotThreads.ts";
+import {
+  HiddenDotProjects,
+  readingWithoutDotThreads,
+  withoutDotThreads,
+} from "../dot/dotThreads.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { traceLocalHandlerWork } from "../cloud/traceRelayRequest.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
@@ -90,7 +94,9 @@ export const layer = HttpApiBuilder.group(
         const hidden = yield* hiddenDotProjects;
         const { snapshot } = yield* loadSubscriberShellSnapshot({
           sql,
-          listShellIndex: threadManagement.listActiveShellIndex(),
+          listShellIndex: threadManagement
+            .listActiveShellIndex()
+            .pipe(Effect.map((index) => withoutDotThreads(index, hidden))),
           readThreads: (threadIds) =>
             readingWithoutDotThreads(
               hidden,

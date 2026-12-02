@@ -1185,7 +1185,9 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       const hidden = yield* hiddenDotProjects;
       const forSubscriber = yield* loadSubscriberShellSnapshot({
         sql,
-        listShellIndex: threadManagement.listActiveShellIndex(),
+        listShellIndex: threadManagement
+          .listActiveShellIndex()
+          .pipe(Effect.map((index) => withoutDotThreads(index, hidden))),
         readThreads: (threadIds) =>
           readingWithoutDotThreads(
             hidden,
@@ -1984,7 +1986,11 @@ export const layerWsRpc = (
         ) {
           const { threads, snapshotSequence } = yield* loadShellSnapshotParts({
             sql,
-            readThreads: threadManagement.readShellSnapshot({ location: "active", ...options }),
+            // A Dot's thread is in no family or worktree list, so an open Dot thread has no row.
+            readThreads: readingWithoutDotThreads(
+              yield* hiddenDotProjects,
+              threadManagement.readShellSnapshot({ location: "active", ...options }),
+            ),
             listProjects: Effect.succeed([]),
             latestSequence: applicationEvents.latestApplicationSequence,
           }).pipe(
@@ -2117,26 +2123,15 @@ export const layerWsRpc = (
             .searchThreadStream(input)
             .pipe(Stream.mapError((cause) => new OrchestrationV2SearchThreadError({ cause }))),
         [ORCHESTRATION_V2_WS_METHODS.searchThreads]: (input) =>
-          hiddenDotProjects.pipe(
-            Effect.flatMap((hidden) =>
-              ThreadSearch.searchThreadsWithOlderSettledRows({
-                request: input,
-                search: (request) =>
-                  threadSearch.search(request).pipe(
-                    Effect.map(({ matches }) => ({
-                      matches: withoutDotThreads(matches, hidden),
-                    })),
-                  ),
-                searchOlderSettled: threadSearch.searchOlderSettled,
-                sql,
-                readThreads: (threadIds) =>
-                  readingWithoutDotThreads(
-                    hidden,
-                    threadManagement.readShellSnapshot({ location: "active", threadIds }),
-                  ),
-                latestSequence: applicationEvents.latestApplicationSequence,
-              }),
-            ),
+          ThreadSearch.searchThreadsWithOlderSettledRows({
+            request: input,
+            search: threadSearch.search,
+            searchOlderSettled: threadSearch.searchOlderSettled,
+            sql,
+            readThreads: (threadIds) =>
+              threadManagement.readShellSnapshot({ location: "active", threadIds }),
+            latestSequence: applicationEvents.latestApplicationSequence,
+          }).pipe(
             Effect.mapError(
               (cause) =>
                 new OrchestrationSearchThreadsError({
@@ -2174,12 +2169,13 @@ export const layerWsRpc = (
             Effect.flatMap((hidden) =>
               loadOlderSettledThreadsPage({
                 sql,
-                listThreads: threadManagement.listOlderSettledThreads(input),
+                // Left out in the store's query, so a page keeps its full size.
+                listThreads: threadManagement.listOlderSettledThreads({
+                  ...input,
+                  excludedProjectIds: [...hidden],
+                }),
                 readThreads: (threadIds) =>
-                  readingWithoutDotThreads(
-                    hidden,
-                    threadManagement.readShellSnapshot({ location: "active", threadIds }),
-                  ),
+                  threadManagement.readShellSnapshot({ location: "active", threadIds }),
                 latestSequence: applicationEvents.latestApplicationSequence,
               }),
             ),
