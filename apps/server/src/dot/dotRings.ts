@@ -84,7 +84,8 @@ export interface RingReportSteps {
 /**
  * One call's reports, one at a time: each round reports every ring not yet reported, drops those
  * that left the queue meanwhile, and clears only the rings the voice spoke. A ring heard by no
- * one stays queued and is not reported again in this call; the first round is the pick-up.
+ * one stays queued and is not reported again in this call; one the Dot gave no answer for is
+ * tried again on the next change. The first round is the pick-up.
  */
 export const runRingReports = Effect.fn("runRingReports")(function* (
   queue: DotRingQueue,
@@ -102,7 +103,11 @@ export const runRingReports = Effect.fn("runRingReports")(function* (
       for (const ring of batch) reported.add(ring.id);
       round += 1;
       const answer = yield* steps.ask(batch, { round, pickUp: first });
-      if (answer === null) return;
+      // No answer: the rings are reported again the next time the queue changes.
+      if (answer === null) {
+        for (const ring of batch) reported.delete(ring.id);
+        return;
+      }
       const rings = (yield* queue.waiting).filter((ring) =>
         batch.some((told) => told.id === ring.id),
       );

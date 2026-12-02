@@ -270,8 +270,6 @@ const make = Effect.gen(function* () {
     readonly threadId: ThreadId;
     readonly request: DotRelayRequest;
     readonly requestKey: string;
-    /** `queue` runs after a run the thread has going, `auto` steers it. */
-    readonly mode: "auto" | "queue";
   }) {
     const { thread } = yield* threads.getThreadRecords(input.threadId, []);
     const sent = yield* threads.sendToThread({
@@ -282,7 +280,8 @@ const make = Effect.gen(function* () {
       text: spokenMessage(input.request.text),
       attachments: [],
       modelSelection: withEffort(thread.modelSelection, input.request.effort),
-      mode: input.mode,
+      // Queued after any run the Dot has going, so a question and a ring report never share a run.
+      mode: "queue",
       createdBy: "user",
       creationSource: "server",
     });
@@ -438,7 +437,6 @@ const make = Effect.gen(function* () {
               threadId: input.threadId,
               request: parsed.request,
               requestKey: `${sessionId}:${payload.callId}`,
-              mode: "auto",
             }).pipe(
               Effect.catch((error) => Effect.succeed(error.message)),
               Effect.ensuring(
@@ -517,7 +515,6 @@ const make = Effect.gen(function* () {
               threadId: input.threadId,
               request: report,
               requestKey: `${sessionId}:rings:${round}`,
-              mode: "queue",
             }),
           ).pipe(
             Effect.flatMap((text) =>
