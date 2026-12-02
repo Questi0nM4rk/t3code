@@ -13,7 +13,7 @@ import {
   DialogDescription,
 } from "~/components/ui/dialog";
 import { OrbEditor } from "./OrbEditor";
-import { orbLookProblems, type OrbLook } from "./orbLook";
+import { orbLookProblems, type OrbLook } from "@t3tools/shared/orbLook";
 
 /** The editor in a dialog. Edits are a draft until Apply; Cancel and closing drop them. */
 export function OrbEditorDialog({

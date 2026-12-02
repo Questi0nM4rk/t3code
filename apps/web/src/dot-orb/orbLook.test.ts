@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { hexToHsv, hsvToHex } from "~/lib/color";
-import { ORB_FACE_COLOR, ORB_MIN_FACE_CONTRAST, contrastRatio } from "./orbColor";
+import { ORB_FACE_COLOR, ORB_MIN_FACE_CONTRAST, contrastRatio } from "@t3tools/shared/orbColor";
 import { setBulge, setFaceParam, setStopColor } from "./orbEdit";
 import { blobPath, faceShape } from "./orbGeometry";
 import { reconcilePickerColor } from "./orbPicker";
@@ -12,7 +12,7 @@ import {
   ORB_FACE_KEYS,
   generateOrbLook,
   orbLookProblems,
-} from "./orbLook";
+} from "@t3tools/shared/orbLook";
 
 const SEEDS = Array.from({ length: 1000 }, (_, i) => i * 2654435761);
 

@@ -2,7 +2,71 @@ import * as Schema from "effect/Schema";
 
 import { ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
-export const DotEnsureInput = Schema.Struct({});
+export const DotId = TrimmedNonEmptyString.pipe(Schema.brand("DotId"));
+export type DotId = typeof DotId.Type;
+
+/** A Dot's orb, as `generateOrbLook` makes it: shape, gradient stops and face, all plain numbers. */
+export const DotLook = Schema.Struct({
+  seed: Schema.Number,
+  bulge: Schema.Array(Schema.Number),
+  stops: Schema.Array(Schema.String),
+  face: Schema.Struct({
+    eyeSpacing: Schema.Number,
+    eyeHeight: Schema.Number,
+    eyeSize: Schema.Number,
+    eyeRoundness: Schema.Number,
+    mouthWidth: Schema.Number,
+    mouthHeight: Schema.Number,
+  }),
+});
+export type DotLook = typeof DotLook.Type;
+
+/** How a Dot sounds and thinks; an absent field keeps what the Dot uses without it. */
+export const DotVoiceSettings = Schema.Struct({
+  /** A voice Codex lists for realtime calls. */
+  voice: Schema.optionalKey(TrimmedNonEmptyString),
+  /** The model of the Dot's thread. */
+  model: Schema.optionalKey(TrimmedNonEmptyString),
+  /** The `reasoningEffort` option of the Dot's thread. */
+  reasoningEffort: Schema.optionalKey(TrimmedNonEmptyString),
+  /** The `serviceTier` option of the Dot's thread, the model's Codex service tier. */
+  serviceTier: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type DotVoiceSettings = typeof DotVoiceSettings.Type;
+
+export const DotSettings = Schema.Struct({
+  name: TrimmedNonEmptyString,
+  look: DotLook,
+  /** Added to the Dot's AGENTS.md under the shared Dot instructions; empty adds nothing. */
+  personality: Schema.String,
+  voice: DotVoiceSettings,
+});
+export type DotSettings = typeof DotSettings.Type;
+
+/** One Dot: its settings, its hidden folder, and the hidden project and one thread it talks in. */
+export const Dot = Schema.Struct({
+  ...DotSettings.fields,
+  id: DotId,
+  workspaceRoot: TrimmedNonEmptyString,
+  /** Null until the Dot is first used and its project and thread exist. */
+  projectId: Schema.NullOr(ProjectId),
+  threadId: Schema.NullOr(ThreadId),
+});
+export type Dot = typeof Dot.Type;
+
+export const DotListInput = Schema.Struct({});
+export type DotListInput = typeof DotListInput.Type;
+
+export const DotCreateInput = DotSettings;
+export type DotCreateInput = typeof DotCreateInput.Type;
+
+export const DotUpdateInput = Schema.Struct({ ...DotSettings.fields, dotId: DotId });
+export type DotUpdateInput = typeof DotUpdateInput.Type;
+
+export const DotIdInput = Schema.Struct({ dotId: DotId });
+export type DotIdInput = typeof DotIdInput.Type;
+
+export const DotEnsureInput = DotIdInput;
 export type DotEnsureInput = typeof DotEnsureInput.Type;
 
 export const DotEnsureResult = Schema.Struct({
@@ -15,7 +79,7 @@ export const DotCallSessionId = TrimmedNonEmptyString.pipe(Schema.brand("DotCall
 export type DotCallSessionId = typeof DotCallSessionId.Type;
 
 export const DotCallStartInput = Schema.Struct({
-  threadId: ThreadId,
+  dotId: DotId,
   /** The browser's complete SDP offer; it ends in CRLF and is never trimmed. */
   sdp: Schema.String,
 });
@@ -79,7 +143,8 @@ export class DotError extends Schema.TaggedError<DotError>()("DotError", {
     "no-answer",
     "refused",
     "call-ended",
-    "not-dot-thread",
+    "not-found",
+    "invalid-look",
     "dot-rings-itself",
   ]),
   /** Codex's own words when it refused the call. */
@@ -100,10 +165,12 @@ export class DotError extends Schema.TaggedError<DotError>()("DotError", {
           : `Codex refused the voice call: ${this.codexMessage}`;
       case "call-ended":
         return "This voice call has ended.";
-      case "not-dot-thread":
-        return "Only the Dot's thread takes voice calls.";
+      case "not-found":
+        return "This Dot does not exist.";
+      case "invalid-look":
+        return "The Dot's look is not a valid orb.";
       case "dot-rings-itself":
-        return "The Dot's own thread cannot call the owner through the Dot.";
+        return "A Dot's own thread cannot call the owner through a Dot.";
     }
   }
 }

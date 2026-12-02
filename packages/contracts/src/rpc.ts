@@ -439,15 +439,20 @@ import {
 } from "./sourceControl.ts";
 import { VcsError } from "./vcs.ts";
 import {
+  Dot,
   DotCallEvent,
   DotCallSessionInput,
   DotCallStartInput,
   DotCallStartResult,
+  DotCreateInput,
   DotEnsureInput,
   DotEnsureResult,
   DotError,
+  DotIdInput,
+  DotListInput,
   DotRing,
   DotRingsInput,
+  DotUpdateInput,
 } from "./dot.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
@@ -469,6 +474,10 @@ export const WS_METHODS = {
   filesystemGetMetadata: "filesystem.getMetadata",
   agentSessionsScan: "agentSessions.scan",
   agentSessionsImport: "agentSessions.import",
+  dotList: "dot.list",
+  dotCreate: "dot.create",
+  dotUpdate: "dot.update",
+  dotDelete: "dot.delete",
   dotEnsure: "dot.ensure",
   dotCallStart: "dot.call.start",
   dotCallStop: "dot.call.stop",
@@ -1628,6 +1637,32 @@ const WsAgentSessionsImportRpc = Rpc.make(WS_METHODS.agentSessionsImport, {
 
 const DotRpcError = Schema.Union([DotError, EnvironmentAuthorizationError]);
 
+/** Every change of the Dots, as the whole list, starting with the current one. */
+const WsDotListRpc = Rpc.make(WS_METHODS.dotList, {
+  payload: DotListInput,
+  success: Schema.Array(Dot),
+  error: DotRpcError,
+  stream: true,
+});
+
+const WsDotCreateRpc = Rpc.make(WS_METHODS.dotCreate, {
+  payload: DotCreateInput,
+  success: Dot,
+  error: DotRpcError,
+});
+
+const WsDotUpdateRpc = Rpc.make(WS_METHODS.dotUpdate, {
+  payload: DotUpdateInput,
+  success: Dot,
+  error: DotRpcError,
+});
+
+/** Removes the Dot and archives its thread; the thread's history stays. */
+const WsDotDeleteRpc = Rpc.make(WS_METHODS.dotDelete, {
+  payload: DotIdInput,
+  error: DotRpcError,
+});
+
 const WsDotEnsureRpc = Rpc.make(WS_METHODS.dotEnsure, {
   payload: DotEnsureInput,
   success: DotEnsureResult,
@@ -2455,6 +2490,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsFilesystemGetMetadataRpc,
   WsAgentSessionsScanRpc,
   WsAgentSessionsImportRpc,
+  WsDotListRpc,
+  WsDotCreateRpc,
+  WsDotUpdateRpc,
+  WsDotDeleteRpc,
   WsDotEnsureRpc,
   WsDotCallStartRpc,
   WsDotCallStopRpc,

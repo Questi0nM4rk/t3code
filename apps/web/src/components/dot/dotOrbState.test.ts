@@ -1,7 +1,9 @@
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts";
+import { orbSeed } from "@t3tools/shared/orbLook";
 import { describe, expect, it } from "vite-plus/test";
 
-import { type DotOrbInput, dotOrbState, findDotThreadId, orbSeed } from "./dotOrbState";
+import { withoutDotProjects } from "./dotProjects";
+import { type DotOrbInput, dotOrbState } from "./dotOrbState";
 
 const live: DotOrbInput = {
   phase: "live",
@@ -64,31 +66,20 @@ describe("orbSeed", () => {
   });
 });
 
-describe("findDotThreadId", () => {
+describe("withoutDotProjects", () => {
   const environmentId = EnvironmentId.make("env");
-  const dotProject = ProjectId.make("dot");
-  const otherProject = ProjectId.make("other");
-  const projects = [
-    { environmentId, id: otherProject, workspaceRoot: "/work" },
-    { environmentId, id: dotProject, workspaceRoot: "/home/.t3/dot" },
-  ];
-  const threads = [
-    { environmentId, id: ThreadId.make("work-thread"), projectId: otherProject },
-    { environmentId, id: ThreadId.make("dot-thread"), projectId: dotProject },
-  ];
+  const configs = new Map([[environmentId, { dotWorkspaceRoot: "/home/.t3/dot" }]]);
 
-  it("finds the thread of the project at the Dot's root", () => {
-    expect(
-      findDotThreadId({ environmentId, dotWorkspaceRoot: "/home/.t3/dot", projects, threads }),
-    ).toBe("dot-thread");
-  });
-
-  it("has none before the Dot exists", () => {
-    expect(
-      findDotThreadId({ environmentId, dotWorkspaceRoot: "/home/.t3/dot", projects, threads: [] }),
-    ).toBeNull();
-    expect(
-      findDotThreadId({ environmentId, dotWorkspaceRoot: undefined, projects, threads }),
-    ).toBeNull();
+  it("hides the first Dot's folder and every other Dot's folder beside it", () => {
+    const projects = [
+      { environmentId, workspaceRoot: "/home/.t3/dot" },
+      { environmentId, workspaceRoot: "/home/.t3/dot-6f1c" },
+      { environmentId, workspaceRoot: "/home/.t3/dotfiles" },
+      { environmentId, workspaceRoot: "/work" },
+    ];
+    expect(withoutDotProjects(projects, configs).map((p) => p.workspaceRoot)).toEqual([
+      "/home/.t3/dotfiles",
+      "/work",
+    ]);
   });
 });

@@ -1,6 +1,14 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 
-/** Leaves the Dot's hidden project out of a project list; its thread still opens by link. */
+/** Whether a folder is a Dot's: the first Dot's root, or a sibling `<root>-<id>` of another Dot. */
+function isDotWorkspaceRoot(workspaceRoot: string, dotWorkspaceRoot: string | undefined) {
+  return (
+    dotWorkspaceRoot !== undefined &&
+    (workspaceRoot === dotWorkspaceRoot || workspaceRoot.startsWith(`${dotWorkspaceRoot}-`))
+  );
+}
+
+/** Leaves every Dot's hidden project out of a project list; a Dot's thread still opens by link. */
 export function withoutDotProjects<
   P extends { environmentId: EnvironmentId; workspaceRoot: string },
 >(
@@ -9,6 +17,9 @@ export function withoutDotProjects<
 ): ReadonlyArray<P> {
   return projects.filter(
     (project) =>
-      serverConfigs.get(project.environmentId)?.dotWorkspaceRoot !== project.workspaceRoot,
+      !isDotWorkspaceRoot(
+        project.workspaceRoot,
+        serverConfigs.get(project.environmentId)?.dotWorkspaceRoot,
+      ),
   );
 }

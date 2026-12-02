@@ -3070,7 +3070,11 @@ export const layerWsRpc = (
         [WS_METHODS.agentSessionsScan]: () => agentSessionScanner.scan,
         [WS_METHODS.agentSessionsImport]: (input) =>
           agentSessionImporter.importRecentAgentThreads(input),
-        [WS_METHODS.dotEnsure]: () => dot.ensure,
+        [WS_METHODS.dotList]: () => dot.list,
+        [WS_METHODS.dotCreate]: (input) => dot.create(input),
+        [WS_METHODS.dotUpdate]: (input) => dot.update(input),
+        [WS_METHODS.dotDelete]: (input) => dot.remove(input),
+        [WS_METHODS.dotEnsure]: (input) => dot.ensure(input),
         [WS_METHODS.dotCallStart]: (input) => dot.startCall(input),
         [WS_METHODS.dotCallStop]: (input) => dot.stopCall(input),
         [WS_METHODS.dotCallEvents]: (input) => dot.callEvents(input),

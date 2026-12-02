@@ -175,6 +175,14 @@
       "types": "./src/String.ts",
       "import": "./src/String.ts"
     },
+    "./orbColor": {
+      "types": "./src/orbColor.ts",
+      "import": "./src/orbColor.ts"
+    },
+    "./orbLook": {
+      "types": "./src/orbLook.ts",
+      "import": "./src/orbLook.ts"
+    },
     "./projectScripts": {
       "types": "./src/projectScripts.ts",
       "import": "./src/projectScripts.ts"

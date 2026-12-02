@@ -1,13 +1,20 @@
 import {
   CommandId,
+  Dot,
   type DotCallEvent,
   DotCallSessionId,
   type DotCallSessionInput,
   type DotCallStartInput,
   type DotCallStartResult,
+  type DotCreateInput,
   type DotEnsureResult,
   DotError,
+  DotId,
+  type DotIdInput,
   type DotRing,
+  type DotSettings,
+  type DotUpdateInput,
+  type DotVoiceSettings,
   MessageId,
   type ModelSelection,
   ProjectId,
@@ -15,6 +22,8 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { generateOrbLook, orbLookProblems, orbSeed } from "@t3tools/shared/orbLook";
 import type * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -31,6 +40,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as ServerConfig from "../config.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -72,6 +82,11 @@ const decodeStartedThread = Schema.decodeUnknownEffect(
   Schema.Struct({ thread: Schema.Struct({ id: Schema.String }) }),
 );
 
+/** `<T3 home>/dots.json`: every Dot, in the order the owner made them. */
+const DotsFileJson = Schema.fromJsonString(Schema.Struct({ dots: Schema.Array(Dot) }));
+const decodeDotsFile = Schema.decodeUnknownEffect(DotsFileJson);
+const encodeDotsFile = Schema.encodeEffect(DotsFileJson);
+
 /** The fastest model Codex offers: Luna, else Spark, else a Mini, else its default. */
 function pickDotModel(models: ReadonlyArray<ServerProviderModel>): ServerProviderModel | undefined {
   const current = models.filter((model) => model.isLegacy !== true);
@@ -85,22 +100,48 @@ function pickDotModel(models: ReadonlyArray<ServerProviderModel>): ServerProvide
   );
 }
 
-function withEffort(selection: ModelSelection, effort: DotRelayRequest["effort"]): ModelSelection {
+function withOption(selection: ModelSelection, id: string, value: string): ModelSelection {
   const options = Array.isArray(selection.options) ? selection.options : [];
   return {
     ...selection,
-    options: [
-      ...options.filter((option) => option.id !== "reasoningEffort"),
-      { id: "reasoningEffort", value: effort },
-    ],
+    options: [...options.filter((option) => option.id !== id), { id, value }],
   };
+}
+
+function withEffort(selection: ModelSelection, effort: DotRelayRequest["effort"]): ModelSelection {
+  return withOption(selection, "reasoningEffort", effort);
+}
+
+function threadSettingsChanged(before: DotVoiceSettings, after: DotVoiceSettings): boolean {
+  return (
+    before.model !== after.model ||
+    before.reasoningEffort !== after.reasoningEffort ||
+    before.serviceTier !== after.serviceTier
+  );
+}
+
+/** The Dot's own model, effort and service tier over a selection, each only when it has one. */
+function withDotVoice(selection: ModelSelection, voice: DotVoiceSettings): ModelSelection {
+  let next = voice.model === undefined ? selection : { ...selection, model: voice.model };
+  if (voice.reasoningEffort !== undefined) {
+    next = withOption(next, "reasoningEffort", voice.reasoningEffort);
+  }
+  if (voice.serviceTier !== undefined) next = withOption(next, "serviceTier", voice.serviceTier);
+  return next;
 }
 
 export class DotService extends Context.Service<
   DotService,
   {
-    /** The Dot's hidden project and its one thread, created on first use. */
-    readonly ensure: Effect.Effect<DotEnsureResult, DotError>;
+    /** Every Dot, as the whole list on every change. */
+    readonly list: Stream.Stream<ReadonlyArray<Dot>, DotError>;
+    /** A new Dot with its hidden folder, project and one thread. */
+    readonly create: (input: DotCreateInput) => Effect.Effect<Dot, DotError>;
+    readonly update: (input: DotUpdateInput) => Effect.Effect<Dot, DotError>;
+    /** Removes the Dot and archives its thread, so its history stays. */
+    readonly remove: (input: DotIdInput) => Effect.Effect<void, DotError>;
+    /** A Dot's hidden project and its one thread, created on first use. */
+    readonly ensure: (input: DotIdInput) => Effect.Effect<DotEnsureResult, DotError>;
     readonly startCall: (input: DotCallStartInput) => Effect.Effect<DotCallStartResult, DotError>;
     readonly stopCall: (input: DotCallSessionInput) => Effect.Effect<void>;
     readonly callEvents: (input: DotCallSessionInput) => Stream.Stream<DotCallEvent, DotError>;
@@ -111,6 +152,7 @@ export class DotService extends Context.Service<
     }) => Effect.Effect<"ringing" | "in-call", DotError>;
     /** The rings that wait, as the whole list on every change. */
     readonly rings: Stream.Stream<ReadonlyArray<DotRing>, DotError>;
+    /** The first Dot's folder; every other Dot's folder sits beside it as `<workspaceRoot>-<id>`. */
     readonly workspaceRoot: string;
   }
 >()("t3/dot/DotService") {}
@@ -130,7 +172,11 @@ const make = Effect.gen(function* () {
   const ringQueue = yield* makeDotRingQueue(random.uuidV4());
 
   const workspaceRoot = path.join(config.baseDir, "dot");
-  const ensureLock = yield* Semaphore.make(1);
+  const dotsFile = path.join(config.baseDir, "dots.json");
+  // One writer at a time for the Dots, their folders, projects and threads.
+  const storeLock = yield* Semaphore.make(1);
+  const dots = yield* SubscriptionRef.make<ReadonlyArray<Dot>>([]);
+  let loaded = false;
   const setupFailed = (cause: unknown) =>
     isDotError(cause) ? cause : new DotError({ reason: "setup", cause });
 
@@ -173,26 +219,26 @@ const make = Effect.gen(function* () {
     } satisfies ModelSelection;
   });
 
-  const writeAgentsFile = Effect.gen(function* () {
-    yield* fileSystem.makeDirectory(workspaceRoot, { recursive: true });
-    const agentsPath = path.join(workspaceRoot, "AGENTS.md");
+  const writeAgentsFile = Effect.fn("DotService.writeAgentsFile")(function* (dot: Dot) {
+    yield* fileSystem.makeDirectory(dot.workspaceRoot, { recursive: true });
+    const agentsPath = path.join(dot.workspaceRoot, "AGENTS.md");
     const existing = yield* fileSystem
       .readFileString(agentsPath)
       .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
-    const next = agentsFileToWrite(existing);
+    const next = agentsFileToWrite(existing, dot.personality);
     if (next !== null) yield* fileSystem.writeFileString(agentsPath, next);
   });
 
-  const ensureProject = Effect.gen(function* () {
-    const existing = yield* projects.getByWorkspaceRoot(workspaceRoot);
+  const ensureProject = Effect.fn("DotService.ensureProject")(function* (dot: Dot) {
+    const existing = yield* projects.getByWorkspaceRoot(dot.workspaceRoot);
     if (Option.isSome(existing)) return existing.value.id;
     const id = yield* random.uuidV4();
     const bootstrapped = yield* projects
       .bootstrap({
         commandId: CommandId.make(`dot-project:${id}`),
         projectId: ProjectId.make(id),
-        title: "Dot",
-        workspaceRoot,
+        title: dot.name,
+        workspaceRoot: dot.workspaceRoot,
       })
       .pipe(
         Effect.catchTags({
@@ -208,42 +254,16 @@ const make = Effect.gen(function* () {
       .listProjectThreads({ projectId, includeSubagents: false })
       .pipe(Effect.map((listed) => listed.at(0)?.id));
 
-  /** The one thread that takes voice calls, or undefined before the Dot exists. */
-  const canonicalDotThread = projects.getByWorkspaceRoot(workspaceRoot).pipe(
-    Effect.flatMap(
-      Option.match({
-        onNone: () => Effect.undefined,
-        onSome: (project) => dotThreadOf(project.id),
-      }),
-    ),
-  );
-
-  // Before the Dot's folder exists there is no Dot thread, and looking its project up fails.
-  const existingDotThread = fileSystem
-    .exists(workspaceRoot)
-    .pipe(Effect.flatMap((exists) => (exists ? canonicalDotThread : Effect.undefined)));
-
-  const titleOf = (threadId: ThreadId) =>
-    threads.getThreadTitles([threadId]).pipe(Effect.map((titles) => titles[threadId] ?? threadId));
-
-  const ring = Effect.fn("DotService.ring")(function* (input: {
-    readonly threadId: ThreadId;
-    readonly message: string;
-  }) {
-    const dotThreadId = yield* existingDotThread.pipe(Effect.mapError(setupFailed));
-    const title = yield* titleOf(input.threadId).pipe(Effect.mapError(setupFailed));
-    return yield* ringQueue.call({ ...input, title, dotThreadId });
-  });
-
-  const ensureThread = Effect.fn("DotService.ensureThread")(function* (projectId: ProjectId) {
-    const existing = yield* dotThreadOf(projectId);
-    if (existing !== undefined) return existing;
-    const modelSelection = yield* dotModelSelection;
+  const launchThread = Effect.fn("DotService.launchThread")(function* (
+    dot: Dot,
+    projectId: ProjectId,
+  ) {
+    const modelSelection = withDotVoice(yield* dotModelSelection, dot.voice);
     const id = yield* random.uuidV4();
     const launched = yield* launcher.launch({
       commandId: CommandId.make(`dot-thread:${id}`),
       projectId,
-      title: "Dot",
+      title: dot.name,
       modelSelection,
       runtimeMode: "auto",
       interactionMode: "default",
@@ -254,16 +274,181 @@ const make = Effect.gen(function* () {
     return launched.threadId;
   });
 
-  const ensure = Effect.gen(function* () {
-    yield* writeAgentsFile;
-    const projectId = yield* ensureProject;
-    const threadId = yield* ensureThread(projectId);
-    return { projectId, threadId } satisfies DotEnsureResult;
-  }).pipe(
-    ensureLock.withPermits(1),
-    Effect.mapError(setupFailed),
-    Effect.withSpan("DotService.ensure"),
+  /** The single Dot of earlier builds, at `<T3 home>/dot` with its thread, becomes the first Dot. */
+  const migrate = Effect.gen(function* () {
+    // Before the old Dot's folder exists there is no old Dot, and looking its project up fails.
+    const project = (yield* fileSystem.exists(workspaceRoot))
+      ? Option.getOrUndefined(yield* projects.getByWorkspaceRoot(workspaceRoot))
+      : undefined;
+    const threadId = project === undefined ? undefined : yield* dotThreadOf(project.id);
+    const first: Dot = {
+      id: DotId.make(yield* random.uuidV4()),
+      name: "Dot",
+      // The look the Dot had: seeded from its thread's id.
+      look: generateOrbLook(orbSeed(threadId ?? "dot")),
+      personality: "",
+      voice: {},
+      workspaceRoot,
+      projectId: project?.id ?? null,
+      threadId: threadId ?? null,
+    };
+    yield* Effect.logInfo("The Dot became the first of several Dots", {
+      dotId: first.id,
+      threadId: first.threadId,
+    });
+    return [first];
+  });
+
+  const save = (list: ReadonlyArray<Dot>) =>
+    encodeDotsFile({ dots: list }).pipe(
+      Effect.flatMap((contents) => writeFileStringAtomically({ filePath: dotsFile, contents })),
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+      Effect.andThen(SubscriptionRef.set(dots, list)),
+    );
+
+  /** The Dots, read once from `dots.json`, or migrated from the single Dot when it is missing. */
+  const load = Effect.gen(function* () {
+    if (loaded) return yield* SubscriptionRef.get(dots);
+    const text = yield* fileSystem
+      .readFileString(dotsFile)
+      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+    const list = text === null ? yield* migrate : (yield* decodeDotsFile(text)).dots;
+    if (text === null) yield* save(list);
+    else yield* SubscriptionRef.set(dots, list);
+    loaded = true;
+    return list;
+  });
+
+  /** Runs one change of the Dots alone, on the loaded list. */
+  const withDots = <A, E>(
+    name: string,
+    f: (list: ReadonlyArray<Dot>) => Effect.Effect<A, E>,
+  ): Effect.Effect<A, DotError> =>
+    load.pipe(
+      Effect.flatMap(f),
+      storeLock.withPermits(1),
+      Effect.mapError(setupFailed),
+      Effect.withSpan(`DotService.${name}`),
+    );
+
+  const find = (list: ReadonlyArray<Dot>, dotId: DotId) => {
+    const dot = list.find((candidate) => candidate.id === dotId);
+    return dot === undefined
+      ? Effect.fail(new DotError({ reason: "not-found" }))
+      : Effect.succeed(dot);
+  };
+
+  const replace = (list: ReadonlyArray<Dot>, dot: Dot) =>
+    list.map((candidate) => (candidate.id === dot.id ? dot : candidate));
+
+  const checkLook = (settings: DotSettings) =>
+    orbLookProblems(settings.look).length === 0
+      ? Effect.void
+      : Effect.fail(new DotError({ reason: "invalid-look" }));
+
+  /** Writes the Dot's AGENTS.md and makes its project and one thread when they are missing. */
+  const ensureUnlocked = Effect.fn("DotService.ensureDot")(function* (dot: Dot) {
+    yield* writeAgentsFile(dot);
+    const projectId = dot.projectId ?? (yield* ensureProject(dot));
+    const threadId =
+      dot.threadId ?? (yield* dotThreadOf(projectId)) ?? (yield* launchThread(dot, projectId));
+    return { ...dot, projectId, threadId };
+  });
+
+  const ensure = (input: DotIdInput) =>
+    withDots("ensure", (list) =>
+      Effect.gen(function* () {
+        const dot = yield* find(list, input.dotId);
+        const ensured = yield* ensureUnlocked(dot);
+        if (ensured.projectId !== dot.projectId || ensured.threadId !== dot.threadId) {
+          yield* save(replace(list, ensured));
+        }
+        return {
+          projectId: ensured.projectId,
+          threadId: ensured.threadId,
+        } satisfies DotEnsureResult;
+      }),
+    );
+
+  const create = (input: DotCreateInput) =>
+    withDots("create", (list) =>
+      Effect.gen(function* () {
+        yield* checkLook(input);
+        const id = DotId.make(yield* random.uuidV4());
+        const dot = yield* ensureUnlocked({
+          ...input,
+          id,
+          workspaceRoot: `${workspaceRoot}-${id}`,
+          projectId: null,
+          threadId: null,
+        });
+        yield* save([...list, dot]);
+        return dot;
+      }),
+    );
+
+  const update = (input: DotUpdateInput) =>
+    withDots("update", (list) =>
+      Effect.gen(function* () {
+        yield* checkLook(input);
+        const { dotId, ...settings } = input;
+        const before = yield* find(list, dotId);
+        const dot: Dot = { ...before, ...settings };
+        yield* writeAgentsFile(dot);
+        if (dot.threadId !== null && threadSettingsChanged(before.voice, dot.voice)) {
+          const { thread } = yield* threads.getThreadRecords(dot.threadId, []);
+          yield* threads.dispatch({
+            type: "thread.model-selection.set",
+            commandId: CommandId.make(`dot-model:${yield* random.uuidV4()}`),
+            threadId: dot.threadId,
+            modelSelection: withDotVoice(thread.modelSelection, dot.voice),
+          });
+        }
+        yield* save(replace(list, dot));
+        return dot;
+      }),
+    );
+
+  const remove = (input: DotIdInput) =>
+    withDots("remove", (list) =>
+      Effect.gen(function* () {
+        const dot = yield* find(list, input.dotId);
+        if (dot.threadId !== null) {
+          yield* threads.dispatch({
+            type: "thread.archive",
+            commandId: CommandId.make(`dot-archive:${yield* random.uuidV4()}`),
+            threadId: dot.threadId,
+          });
+        }
+        yield* save(list.filter((candidate) => candidate.id !== dot.id));
+        yield* Effect.logInfo("Dot deleted, its thread archived", {
+          dotId: dot.id,
+          threadId: dot.threadId,
+        });
+      }),
+    );
+
+  const list: Stream.Stream<ReadonlyArray<Dot>, DotError> = Stream.unwrap(
+    load.pipe(
+      storeLock.withPermits(1),
+      Effect.mapError(setupFailed),
+      Effect.as(SubscriptionRef.changes(dots)),
+    ),
   );
+
+  const titleOf = (threadId: ThreadId) =>
+    threads.getThreadTitles([threadId]).pipe(Effect.map((titles) => titles[threadId] ?? threadId));
+
+  const ring = Effect.fn("DotService.ring")(function* (input: {
+    readonly threadId: ThreadId;
+    readonly message: string;
+  }) {
+    const known = yield* load.pipe(storeLock.withPermits(1), Effect.mapError(setupFailed));
+    const dotThreadIds = known.flatMap((dot) => (dot.threadId === null ? [] : [dot.threadId]));
+    const title = yield* titleOf(input.threadId).pipe(Effect.mapError(setupFailed));
+    return yield* ringQueue.call({ ...input, title, dotThreadIds });
+  });
 
   /** Sends one spoken request into the Dot thread and waits for that run's answer. */
   const relay = Effect.fn("DotService.relay")(function* (input: {
@@ -296,11 +481,14 @@ const make = Effect.gen(function* () {
   });
 
   const startCall = Effect.fn("DotService.startCall")(function* (input: DotCallStartInput) {
-    // A call speaks into the thread it names, so only the Dot's thread, which reads back first, may.
-    const dotThreadId = yield* canonicalDotThread.pipe(Effect.mapError(setupFailed));
-    if (dotThreadId !== input.threadId) return yield* new DotError({ reason: "not-dot-thread" });
+    // A call speaks into the called Dot's one thread, and runs in that Dot's folder.
+    const { threadId: dotThreadId } = yield* ensure({ dotId: input.dotId });
+    const dotRoot = (yield* SubscriptionRef.get(dots)).find(
+      (dot) => dot.id === input.dotId,
+    )?.workspaceRoot;
+    if (dotRoot === undefined) return yield* new DotError({ reason: "not-found" });
     const records = yield* threads
-      .getThreadRecords(input.threadId, ["messages"])
+      .getThreadRecords(dotThreadId, ["messages"])
       .pipe(Effect.mapError(setupFailed));
     const instance = yield* providers.getInstance(records.thread.providerInstanceId);
     const launch = instance?.enabled === true ? instance.codexAppServerLaunch : undefined;
@@ -335,7 +523,7 @@ const make = Effect.gen(function* () {
     yield* Effect.logInfo("Dot call started", { sessionId });
 
     const setup = Effect.gen(function* () {
-      const { client } = yield* withCodexAppServerClient({ ...launch, cwd: workspaceRoot }).pipe(
+      const { client } = yield* withCodexAppServerClient({ ...launch, cwd: dotRoot }).pipe(
         Scope.provide(scope),
       );
       // Codex exiting without a close notification still ends the call.
@@ -380,7 +568,7 @@ const make = Effect.gen(function* () {
       );
       const started = yield* client.raw
         .request("thread/start", {
-          cwd: workspaceRoot,
+          cwd: dotRoot,
           ephemeral: true,
           sandbox: "read-only",
           approvalPolicy: "never",
@@ -434,7 +622,7 @@ const make = Effect.gen(function* () {
             say,
             lines.stillWorking,
             relay({
-              threadId: input.threadId,
+              threadId: dotThreadId,
               request: parsed.request,
               requestKey: `${sessionId}:${payload.callId}`,
             }).pipe(
@@ -512,7 +700,7 @@ const make = Effect.gen(function* () {
             `rings:${round}`,
             report,
             relay({
-              threadId: input.threadId,
+              threadId: dotThreadId,
               request: report,
               requestKey: `${sessionId}:rings:${round}`,
             }),
@@ -569,7 +757,19 @@ const make = Effect.gen(function* () {
 
   const rings: Stream.Stream<ReadonlyArray<DotRing>, DotError> = ringQueue.changes;
 
-  return DotService.of({ ensure, startCall, stopCall, callEvents, ring, rings, workspaceRoot });
+  return DotService.of({
+    list,
+    create,
+    update,
+    remove,
+    ensure,
+    startCall,
+    stopCall,
+    callEvents,
+    ring,
+    rings,
+    workspaceRoot,
+  });
 });
 
 export const layer = Layer.effect(DotService, make);
