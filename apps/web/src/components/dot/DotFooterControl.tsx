@@ -153,7 +153,8 @@ export function DotFooterControl() {
             />
           ) : null}
           <DotOrbLive relaying={(view?.working.length ?? 0) > 0} />
-          {ringing ? (
+          {/* The count also shows in a call, where a ring waits until the voice has said it. */}
+          {ringCount > 0 ? (
             <span
               aria-hidden
               className="absolute -top-1 -right-1 flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-3xs leading-4 font-semibold text-primary-foreground tabular-nums"
