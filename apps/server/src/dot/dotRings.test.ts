@@ -71,8 +71,10 @@ describe("makeDotRingQueue", () => {
     Effect.gen(function* () {
       const rings = yield* queue;
       yield* rings.call({ threadId: build, title: "Build", message: "Waiting.", dotThreadId: dot });
-      const told: Array<string> = [];
-      const call = yield* rings.beginCall((line) => Effect.sync(() => void told.push(line)));
+      const handed: Array<string> = [];
+      const call = yield* rings.beginCall((ring) =>
+        Effect.sync(() => void handed.push(`${ring.title}: ${ring.message}`)),
+      );
 
       const inCall = yield* rings.call({
         threadId: docs,
@@ -80,7 +82,9 @@ describe("makeDotRingQueue", () => {
         message: "Tests pass.",
         dotThreadId: dot,
       });
-      yield* rings.approvalPending({ threadId: docs, title: "Docs", requestId: "req-1" });
+      yield* rings.approvalPending({ threadId: build, title: "Build", requestId: "req-1" });
+      // Codex repeats the pending update; the call is told once.
+      yield* rings.approvalPending({ threadId: build, title: "Build", requestId: "req-1" });
       yield* call.end;
       const afterCall = yield* rings.call({
         threadId: build,
@@ -91,13 +95,11 @@ describe("makeDotRingQueue", () => {
 
       expect(call.waiting.map((ring) => ring.message)).toEqual(["Waiting."]);
       expect(inCall).toBe("in-call");
-      expect(told).toEqual([
-        'T3: Thread "Docs" is calling the owner: "Tests pass." Mention it in a sentence at the next pause.',
-      ]);
+      expect(handed).toEqual(["Docs: Tests pass.", "Build: null"]);
       expect(afterCall).toBe("ringing");
-      // The approval that started during the call still rings after it.
+      // A ring the call never reported as spoken is still queued after it.
       expect((yield* rings.waiting).map((ring) => [ring.title, ring.message])).toEqual([
-        ["Docs", null],
+        ["Docs", "Tests pass."],
         ["Build", "Deployed."],
       ]);
     }),
@@ -180,10 +182,13 @@ describe("makeDotRingQueue", () => {
 describe("pickUpRequest", () => {
   it("names each thread, its id and what it wants", () => {
     expect(
-      pickUpRequest([
-        { id: "ring-0", threadId: build, title: "Build", message: "Tests pass; merge?" },
-        { id: "ring-1", threadId: docs, title: "Docs", message: null },
-      ]),
+      pickUpRequest(
+        [
+          { id: "ring-0", threadId: build, title: "Build", message: "Tests pass; merge?" },
+          { id: "ring-1", threadId: docs, title: "Docs", message: null },
+        ],
+        false,
+      ),
     ).toBe(
       [
         "The owner picked up because these threads called:",

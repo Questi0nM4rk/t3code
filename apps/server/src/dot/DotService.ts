@@ -46,7 +46,6 @@ import {
   DOT_RELAY_INSTRUCTIONS,
   DOT_RELAY_TOOL,
   type DotRelayRequest,
-  type DotThreadNews,
   isRelayAnswer,
   ownerSpeaksCzech,
   pickUpReportLine,
@@ -58,7 +57,7 @@ import {
   voiceContextLine,
   voiceInstructions,
 } from "./dotRelay.ts";
-import { makeDotRingQueue, pickUpRequest } from "./dotRings.ts";
+import { makeDotRingQueue, pickUpRequest, type WaitingRing } from "./dotRings.ts";
 
 const RELAY_RUN_TIMEOUT_MS = 15 * 60_000;
 const REALTIME_STOP_TIMEOUT = "3 seconds";
@@ -100,7 +99,7 @@ function withEffort(selection: ModelSelection, effort: DotRelayRequest["effort"]
   };
 }
 
-function threadNews(event: OrchestrationV2DomainEvent): DotThreadNews | null {
+function threadNews(event: OrchestrationV2DomainEvent): "finished" | "needs-approval" | null {
   if (event.type === "run.updated" && event.payload.status === "completed") return "finished";
   if (
     event.type === "runtime-request.updated" &&
@@ -324,6 +323,8 @@ const make = Effect.gen(function* () {
     readonly threadId: ThreadId;
     readonly request: DotRelayRequest;
     readonly requestKey: string;
+    /** `queue` runs after a run the thread has going, `auto` steers it. */
+    readonly mode: "auto" | "queue";
   }) {
     const { thread } = yield* threads.getThreadRecords(input.threadId, []);
     const sent = yield* threads.sendToThread({
@@ -334,7 +335,7 @@ const make = Effect.gen(function* () {
       text: spokenMessage(input.request.text),
       attachments: [],
       modelSelection: withEffort(thread.modelSelection, input.request.effort),
-      mode: "auto",
+      mode: input.mode,
       createdBy: "user",
       creationSource: "server",
     });
@@ -490,6 +491,7 @@ const make = Effect.gen(function* () {
               threadId: input.threadId,
               request: parsed.request,
               requestKey: `${sessionId}:${payload.callId}`,
+              mode: "auto",
             }).pipe(
               Effect.catch((error) => Effect.succeed(error.message)),
               Effect.ensuring(
@@ -534,13 +536,13 @@ const make = Effect.gen(function* () {
           .pipe(Effect.ignore);
       // Hands the voice the report and waits for it to say something that carries the report's
       // words; a call whose voice stays silent (a dead microphone track, measured) keeps the rings.
-      const reportToVoice = (report: string) =>
+      const reportToVoice = (report: string, inCall: boolean) =>
         Effect.scoped(
           Effect.gen(function* () {
             const heard = yield* PubSub.subscribe(voiceSaid);
             yield* client.raw.request("thread/realtime/appendText", {
               threadId: realtimeThreadId,
-              text: pickUpReportLine(report),
+              text: pickUpReportLine(report, inCall),
               role: "developer",
             });
             const spoken = yield* Stream.fromSubscription(heard).pipe(
@@ -552,27 +554,37 @@ const make = Effect.gen(function* () {
             return Option.isSome(spoken);
           }),
         );
-      // While the call is live, a thread that calls the owner is told to the voice, not queued.
-      const { waiting: pickedUp, end } = yield* ringQueue.beginCall(tellVoice);
-      yield* Scope.addFinalizer(scope, end);
-      // The Dot reports the picked-up rings; the report reaches the voice as developer context
-      // that asks for it at once, which the voice spoke more faithfully than speakable text.
-      if (pickedUp.length > 0) {
-        const report = { text: pickUpRequest(pickedUp), effort: "low" as const };
-        yield* trackRelay(
+      // The voice drops a line in the first seconds of a call, so no report goes before then.
+      const reportable = yield* Deferred.make<void>();
+      yield* Deferred.await(answer).pipe(
+        Effect.andThen(Effect.sleep(PICK_UP_REPORT_DELAY)),
+        Effect.andThen(Deferred.succeed(reportable, undefined)),
+        Effect.ignore,
+        Effect.forkIn(scope),
+      );
+      // The Dot reports rings in its thread, after any run it has going; the report reaches the
+      // voice as developer context that asks for it at once, which the voice spoke more faithfully
+      // than speakable text. The rings clear only when the voice said it.
+      const reportRings = (reported: ReadonlyArray<WaitingRing>, key: string, inCall: boolean) => {
+        const report = { text: pickUpRequest(reported, inCall), effort: "low" as const };
+        return trackRelay(
           emit,
-          "pick-up",
+          key,
           report,
-          relay({ threadId: input.threadId, request: report, requestKey: `${sessionId}:pick-up` }),
+          relay({
+            threadId: input.threadId,
+            request: report,
+            requestKey: `${sessionId}:${key}`,
+            mode: "queue",
+          }),
         ).pipe(
           Effect.flatMap((text) =>
             isRelayAnswer(text)
-              ? Deferred.await(answer).pipe(
-                  Effect.andThen(Effect.sleep(PICK_UP_REPORT_DELAY)),
-                  Effect.andThen(reportToVoice(text)),
+              ? Deferred.await(reportable).pipe(
+                  Effect.andThen(reportToVoice(text, inCall)),
                   Effect.flatMap((spoken) =>
                     spoken
-                      ? ringQueue.delivered(pickedUp)
+                      ? ringQueue.delivered(reported)
                       : Effect.logWarning("The Dot's voice did not say the report"),
                   ),
                 )
@@ -581,19 +593,28 @@ const make = Effect.gen(function* () {
           Effect.catch((error) =>
             Effect.logWarning("The Dot's report did not reach the voice", { error }),
           ),
-          Effect.forkIn(scope),
         );
+      };
+      // A ring that comes while the call is live is reported the same way. The queue calls this
+      // from a notification or a tool call, so it forks: waiting here could hang Codex's read loop.
+      const { waiting: pickedUp, end } = yield* ringQueue.beginCall((ring) =>
+        reportRings([ring], `ring:${ring.id}`, true).pipe(Effect.forkIn(scope), Effect.asVoid),
+      );
+      yield* Scope.addFinalizer(scope, end);
+      if (pickedUp.length > 0) {
+        yield* reportRings(pickedUp, "pick-up", false).pipe(Effect.forkIn(scope));
       }
 
-      // Threads that finish or wait during the call reach the voice as context it does not speak.
+      // Threads that finish during the call reach the voice as context it does not speak; one that
+      // waits for approval rings and is reported like a call.
       const told = new Set<string>();
       yield* Stream.runForEach(orchestrator.streamDomainEvents, (event) => {
         const news = event.threadId === input.threadId ? null : threadNews(event);
         const key = newsKey(event);
-        if (news === null || told.has(key)) return Effect.void;
+        if (news !== "finished" || told.has(key)) return Effect.void;
         told.add(key);
         return titleOf(event.threadId).pipe(
-          Effect.flatMap((title) => tellVoice(voiceContextLine(news, title))),
+          Effect.flatMap((title) => tellVoice(voiceContextLine(title))),
           Effect.ignore,
         );
       }).pipe(Effect.ignore, Effect.forkIn(scope));

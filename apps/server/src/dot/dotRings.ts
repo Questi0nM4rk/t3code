@@ -3,16 +3,14 @@ import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
-import { voiceContextLine } from "./dotRelay.ts";
-
 /** A waiting ring; an approval ring keeps the requests whose end stops it. */
 export interface WaitingRing extends DotRing {
   /** Empty for a call; for an approval, every request of the thread still waiting. */
   readonly requestIds: ReadonlyArray<string>;
 }
 
-/** Says a line of context to the live call's voice. */
-type VoiceContext = (line: string) => Effect.Effect<void>;
+/** Takes a ring that arrived while a call is live; it must not wait on Codex. */
+type LiveRing = (ring: WaitingRing) => Effect.Effect<void>;
 
 const publicRing = ({ id, threadId, title, message }: WaitingRing): DotRing => ({
   id,
@@ -23,14 +21,16 @@ const publicRing = ({ id, threadId, title, message }: WaitingRing): DotRing => (
 
 const isApproval = (ring: WaitingRing) => ring.message === null;
 
-/** The one message the Dot thread gets when the owner picks up while rings wait. */
-export function pickUpRequest(rings: ReadonlyArray<DotRing>): string {
+/** The message the Dot thread gets when rings are reported: at a pick-up, or during a call. */
+export function pickUpRequest(rings: ReadonlyArray<DotRing>, inCall: boolean): string {
   const lines = rings.map(
     (ring) =>
       `- "${ring.title}" (thread ${ring.threadId}): ${ring.message ?? "waits for the owner's approval."}`,
   );
   return [
-    "The owner picked up because these threads called:",
+    inCall
+      ? "The owner is in a voice call with you, and these threads called him:"
+      : "The owner picked up because these threads called:",
     ...lines,
     "Read what you need from them and give him a short spoken report: which thread, and what it wants from him.",
   ].join("\n");
@@ -38,16 +38,16 @@ export function pickUpRequest(rings: ReadonlyArray<DotRing>): string {
 
 /**
  * The rings that wait for the owner, kept in memory: a restart loses them. One per thread, the
- * newest replacing the older. While a call is live, a call from a thread reaches the voice as
- * context instead; an approval still rings, so the orb shows it after the call if it still waits.
+ * newest replacing the older. While a call is live, every new ring is also handed to the call,
+ * which reports it to the owner; the ring stays until that report was spoken.
  */
 export const makeDotRingQueue = Effect.fn("makeDotRingQueue")(function* (
   newId: Effect.Effect<string>,
 ) {
   const rings = yield* SubscriptionRef.make<ReadonlyArray<WaitingRing>>([]);
-  // Read and set only inside a `modify` of `rings`, whose lock makes a call's snapshot and its
-  // voice one step: no ring falls between them.
-  let voice: VoiceContext | null = null;
+  // Read and set only inside a `modify` of `rings`, whose lock makes a ring's store and its
+  // routing to the live call one step: no ring falls between a call's snapshot and its routing.
+  let live: LiveRing | null = null;
 
   const replace = (waiting: ReadonlyArray<WaitingRing>, ring: WaitingRing) => [
     ...waiting.filter((other) => other.threadId !== ring.threadId),
@@ -65,23 +65,19 @@ export const makeDotRingQueue = Effect.fn("makeDotRingQueue")(function* (
       if (input.threadId === input.dotThreadId) {
         return yield* new DotError({ reason: "dot-rings-itself" });
       }
-      const id = yield* newId;
-      const live = yield* SubscriptionRef.modify(rings, (waiting) =>
-        voice !== null
-          ? [voice, waiting]
-          : [
-              null,
-              replace(waiting, {
-                id,
-                threadId: input.threadId,
-                title: input.title,
-                message: input.message,
-                requestIds: [],
-              }),
-            ],
-      );
-      if (live === null) return "ringing" as const;
-      yield* live(voiceContextLine({ calling: input.message }, input.title));
+      const ring: WaitingRing = {
+        id: yield* newId,
+        threadId: input.threadId,
+        title: input.title,
+        message: input.message,
+        requestIds: [],
+      };
+      const route = yield* SubscriptionRef.modify(rings, (waiting) => [
+        live,
+        replace(waiting, ring),
+      ]);
+      if (route === null) return "ringing" as const;
+      yield* route(ring);
       return "in-call" as const;
     }),
     /**
@@ -95,25 +91,28 @@ export const makeDotRingQueue = Effect.fn("makeDotRingQueue")(function* (
     }) =>
       newId.pipe(
         Effect.flatMap((id) =>
-          SubscriptionRef.update(rings, (waiting) => {
-            const current = waiting.find((ring) => ring.threadId === input.threadId);
-            if (current !== undefined && isApproval(current)) {
-              if (current.requestIds.includes(input.requestId)) return waiting;
-              return waiting.map((ring) =>
-                ring === current
-                  ? { ...ring, requestIds: [...ring.requestIds, input.requestId] }
-                  : ring,
-              );
-            }
-            return replace(waiting, {
-              id,
-              threadId: input.threadId,
-              title: input.title,
-              message: null,
-              requestIds: [input.requestId],
-            });
-          }),
+          SubscriptionRef.modify(
+            rings,
+            (waiting): [Effect.Effect<void>, ReadonlyArray<WaitingRing>] => {
+              const route = (ring: WaitingRing) => (live === null ? Effect.void : live(ring));
+              const current = waiting.find((ring) => ring.threadId === input.threadId);
+              if (current !== undefined && isApproval(current)) {
+                if (current.requestIds.includes(input.requestId)) return [Effect.void, waiting];
+                const grown = { ...current, requestIds: [...current.requestIds, input.requestId] };
+                return [route(grown), waiting.map((ring) => (ring === current ? grown : ring))];
+              }
+              const ring: WaitingRing = {
+                id,
+                threadId: input.threadId,
+                title: input.title,
+                message: null,
+                requestIds: [input.requestId],
+              };
+              return [route(ring), replace(waiting, ring)];
+            },
+          ),
         ),
+        Effect.flatten,
       ),
     /** The request no longer waits; the thread's approval ring stops with its last request. */
     approvalSettled: (threadId: ThreadId, requestId: string) =>
@@ -146,14 +145,14 @@ export const makeDotRingQueue = Effect.fn("makeDotRingQueue")(function* (
     /** The whole list on every change, starting with the current one. */
     changes: SubscriptionRef.changes(rings).pipe(Stream.map((waiting) => waiting.map(publicRing))),
     /**
-     * A call goes live: from now on calls reach its voice. Returns the rings waiting at that moment
-     * and the effect that ends the routing, unless a newer call took over.
+     * A call goes live: from now on every new ring is also handed to it. Returns the rings waiting
+     * at that moment and the effect that ends the routing, unless a newer call took over.
      */
-    beginCall: (context: VoiceContext) =>
+    beginCall: (onRing: LiveRing) =>
       SubscriptionRef.modify(rings, (waiting) => {
-        voice = context;
+        live = onRing;
         const end = Effect.sync(() => {
-          if (voice === context) voice = null;
+          if (live === onRing) live = null;
         });
         return [{ waiting, end }, waiting];
       }),

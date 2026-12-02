@@ -33,11 +33,12 @@
 - Rings wait in memory on the server, one per thread, the newest replacing the older; a restart
   loses them, which is accepted. A thread's approval ring holds every request of the thread that
   still waits, so a repeated pending update never rings twice and the ring stops with the last
-  request; an archived or deleted thread stops ringing. While a call is live, a call reaches the
-  voice as developer context ("is calling the owner ... mention it at the next pause") and is not
-  queued; an approval reaches the voice as thread news and still rings, without a toast, so the orb
-  shows it after hang-up. The call takes its snapshot of the waiting rings and its voice routing in
-  one step of the queue, so no ring falls between them.
+  request; an archived or deleted thread stops ringing. While a call is live, a new ring (a call
+  or an approval) is queued like any ring, without a toast, and handed to the call, which reports
+  it like a pick-up: a T3 message into the Dot thread (queued after a run the thread has going),
+  then the Dot's answer to the voice as the "tell him now" line. The ring clears only when the
+  voice spoke it, else it stays for after hang-up. The call takes its snapshot of the waiting
+  rings and its routing in one step of the queue, so no ring falls between them.
 - Picking up opens the Dot's thread and starts a call. When rings wait at the call's start, the
   server sends the Dot thread one spoken message that lists them (title, id, message or "waits for
   the owner's approval"), and hands the answer to the voice as developer context that asks it to
@@ -154,7 +155,7 @@ its history and may follow them, so it needs a new thread.
   the dot repaints, and nothing animates in silence.
 - Live captions of the call and a "working" state between relay start and done, beside the dot.
 - "Talk to the Dot" in the command palette, with a keybinding.
-- When a thread finishes or waits for the owner during a call, T3 sends the Dot
-  `T3: Thread "<title>" finished.` or `T3: Thread "<title>" needs your approval.` as voice context.
+- When a thread finishes during a call, T3 sends the voice `T3: Thread "<title>" finished.` as
+  context. A thread that calls or waits for approval during the call is reported as above.
 - Errors as toasts (provider missing, microphone denied, Codex refused). Strings go through i18n.
 - Desktop: the session permission handler allows `media`, or the microphone is denied.

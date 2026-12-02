@@ -72,10 +72,13 @@ export function soundsLike(said: string, report: string): boolean {
   return shared >= 2;
 }
 
-/** The developer line that hands the voice the Dot's pick-up report; links become their labels. */
-export function pickUpReportLine(report: string): string {
+/** The developer line that hands the voice the Dot's ring report; links become their labels. */
+export function pickUpReportLine(report: string, inCall: boolean): string {
   const plain = report.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replaceAll("`", "");
-  return `T3: The owner picked up because threads called him. Tell him this report now, in a sentence or two, with every thread name: ${plain}`;
+  const lead = inCall
+    ? "Threads called the owner during this call"
+    : "The owner picked up because threads called him";
+  return `T3: ${lead}. Tell him this report now, in a sentence or two, with every thread name: ${plain}`;
 }
 
 /** Whether the text is the agent's own answer, not one of T3's lines for a run that gave none. */
@@ -139,14 +142,7 @@ export function spokenLines(czech: boolean) {
       };
 }
 
-export type DotThreadNews =
-  | "finished"
-  | "needs-approval"
-  /** The thread called the owner through `t3_dot_call` with these words. */
-  | { readonly calling: string };
-
-export function voiceContextLine(news: DotThreadNews, title: string): string {
-  if (news === "finished") return `T3: Thread "${title}" finished.`;
-  if (news === "needs-approval") return `T3: Thread "${title}" needs your approval.`;
-  return `T3: Thread "${title}" is calling the owner: "${news.calling}" Mention it in a sentence at the next pause.`;
+/** A thread finished during the call: context the voice does not speak by itself. */
+export function voiceContextLine(title: string): string {
+  return `T3: Thread "${title}" finished.`;
 }

@@ -29,7 +29,7 @@ Lines that start with \`T3:\` come from T3, not the owner. They report threads t
 
 ## Pick-ups
 
-Threads call the owner through you with \`t3_dot_call\`, or ring by themselves when they wait for an approval. When he picks up, T3 sends you one spoken message that lists the calling threads by title and id: read what you need from each and tell him in a few sentences which thread wants what from him.
+Threads call the owner through you with \`t3_dot_call\`, or ring by themselves when they wait for an approval. When he picks up, or while he is in a call, T3 sends you one spoken message that lists the calling threads by title and id: read what you need from each and tell him in a few sentences which thread wants what from him.
 `;
 
 /** The text T3 writes to the Dot's AGENTS.md, or null while the owner keeps their own edits. */
