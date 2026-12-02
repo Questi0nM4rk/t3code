@@ -383,15 +383,9 @@ const make = Effect.gen(function* () {
   const ensureDotLocked = Effect.fn("DotService.ensureDot")(function* (dotId: DotId) {
     const dot = yield* findDot(dotId);
     yield* writeAgentsFile(dot);
-    const projectId = yield* ensureProject(dot);
-    const live = yield* threads.listProjectThreads({ projectId, includeSubagents: false });
-    const threadId =
-      live.find((thread) => thread.id === dot.threadId)?.id ??
-      live.at(0)?.id ??
-      (yield* launchThread(dot, projectId));
-    if (projectId !== dot.projectId || threadId !== dot.threadId) {
-      // Only the ids change, and only on a Dot that still exists.
-      yield* withStore((list) =>
+    // Only the ids change, and only on a Dot that still exists.
+    const storeIds = (projectId: ProjectId, threadId: ThreadId | null) =>
+      withStore((list) =>
         list.some((candidate) => candidate.id === dotId)
           ? save(
               list.map((candidate) =>
@@ -400,7 +394,16 @@ const make = Effect.gen(function* () {
             )
           : Effect.void,
       );
-    }
+    const projectId = yield* ensureProject(dot);
+    // The project is named before its thread is launched, so thread lists leave that thread out
+    // from its first event.
+    if (projectId !== dot.projectId) yield* storeIds(projectId, dot.threadId);
+    const live = yield* threads.listProjectThreads({ projectId, includeSubagents: false });
+    const threadId =
+      live.find((thread) => thread.id === dot.threadId)?.id ??
+      live.at(0)?.id ??
+      (yield* launchThread(dot, projectId));
+    if (threadId !== dot.threadId) yield* storeIds(projectId, threadId);
     return { projectId, threadId } satisfies DotEnsureResult;
   });
 
