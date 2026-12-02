@@ -28,14 +28,14 @@ export const makeDotRingQueue = Effect.fn("makeDotRingQueue")(function* (
   let live: object | null = null;
 
   return {
-    /** `t3_dot_call` from a thread; the Dot's own thread is refused. */
+    /** `t3_dot_call` from a thread; a Dot's own thread is refused. */
     call: Effect.fn("DotRingQueue.call")(function* (input: {
       readonly threadId: ThreadId;
       readonly title: string;
       readonly message: string;
-      readonly dotThreadId: ThreadId | undefined;
+      readonly dotThreadIds: ReadonlyArray<ThreadId>;
     }) {
-      if (input.threadId === input.dotThreadId) {
+      if (input.dotThreadIds.includes(input.threadId)) {
         return yield* new DotError({ reason: "dot-rings-itself" });
       }
       const ring: DotRing = {

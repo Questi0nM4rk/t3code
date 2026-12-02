@@ -87,6 +87,10 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // A link lets every agent here reach the other environment: Settings' bar.
   [WS_METHODS.peerLinksAnswerRequest]: AuthAccessWriteScope,
   // A call runs a Codex voice session and sends the owner's words to agents.
+  [WS_METHODS.dotList]: AuthOrchestrationOperateScope,
+  [WS_METHODS.dotCreate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.dotUpdate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.dotDelete]: AuthOrchestrationOperateScope,
   [WS_METHODS.dotEnsure]: AuthOrchestrationOperateScope,
   [WS_METHODS.dotCallStart]: AuthOrchestrationOperateScope,
   [WS_METHODS.dotCallStop]: AuthOrchestrationOperateScope,

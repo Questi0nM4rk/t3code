@@ -1,4 +1,4 @@
-import type { OrbFace } from "./orbLook";
+import type { OrbFace } from "@t3tools/shared/orbLook";
 
 export type OrbState = "idle" | "listening" | "thinking" | "speaking" | "muted";
 

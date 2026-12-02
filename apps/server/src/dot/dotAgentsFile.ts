@@ -28,9 +28,16 @@ A message that starts with \`T3: Spoken in a voice call.\` was spoken, and your 
 Threads call the owner through you with \`t3_dot_call\`. When he picks up, or while he is in a call, T3 sends you one spoken message that lists the calling threads by title and id: read what you need from each and tell him in a few sentences which thread wants what from him.
 `;
 
-/** The text T3 writes to the Dot's AGENTS.md, or null while the owner keeps their own edits. */
-export function agentsFileToWrite(existing: string | null): string | null {
-  if (existing === null) return DOT_AGENTS_MD;
+/** A Dot's AGENTS.md: the shared Dot instructions, then that Dot's personality, if it has one. */
+function dotAgentsMd(personality: string): string {
+  const own = personality.trim();
+  return own === "" ? DOT_AGENTS_MD : `${DOT_AGENTS_MD}\n## Personality\n\n${own}\n`;
+}
+
+/** The text T3 writes to a Dot's AGENTS.md, or null while the owner keeps their own edits. */
+export function agentsFileToWrite(existing: string | null, personality: string): string | null {
+  const next = dotAgentsMd(personality);
+  if (existing === null) return next;
   if (existing.split("\n", 1)[0]?.trim() !== DOT_AGENTS_MARKER) return null;
-  return existing === DOT_AGENTS_MD ? null : DOT_AGENTS_MD;
+  return existing === next ? null : next;
 }

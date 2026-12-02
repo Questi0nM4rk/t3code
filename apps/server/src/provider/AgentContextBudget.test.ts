@@ -57,7 +57,7 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(AssetSigner)({}),
   Layer.mock(DeviceService)({}),
   Layer.mock(DocumentText)({}),
-  Layer.mock(DotService)({ workspaceRoot: "" }),
+  Layer.mock(DotService)({ workspaceRoots: Effect.succeed([]) }),
   Layer.mock(EnvironmentThemeService)({}),
   Layer.mock(GitVcsDriver)({}),
   Layer.mock(GitWorkflowService)({}),

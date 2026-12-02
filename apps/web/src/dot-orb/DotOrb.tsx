@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef } from "react";
 
-import { ORB_FACE_COLOR } from "./orbColor";
+import { ORB_FACE_COLOR } from "@t3tools/shared/orbColor";
 import {
   blobPath,
   faceShape,
@@ -9,7 +9,7 @@ import {
   ORB_VIEW,
   type OrbState,
 } from "./orbGeometry";
-import type { OrbLook } from "./orbLook";
+import type { OrbLook } from "@t3tools/shared/orbLook";
 
 export type DotOrbProps = {
   look: OrbLook;

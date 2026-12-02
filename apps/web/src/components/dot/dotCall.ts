@@ -1,13 +1,15 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { DotCallSessionId, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { DotCallSessionId, DotId, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import { AtomRegistry } from "effect/reactivity";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-react";
 import { create } from "zustand";
 
 import { m } from "../../i18n/messages";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { dotCallStart, dotCallStop, dotCallView, dotEnsure } from "../../state/dot";
+import { dotCallStart, dotCallStop, dotCallView, dotEnsure, dotList } from "../../state/dot";
 import { readPrimaryEnvironmentId } from "../../state/environments";
 import { toastManager } from "../ui/toast";
 import { createDotCallAttempts, keepForAttempt } from "./dotCallAttempt";
@@ -200,6 +202,22 @@ export async function hangUpDotCall(): Promise<void> {
   }
 }
 
+/** The first Dot, which the footer, the command palette and the ring alerts call. */
+async function firstDotId(environmentId: EnvironmentId): Promise<DotId> {
+  const atom = dotList({ environmentId, input: {} });
+  // The list is a live stream that keeps waiting, so its first value is taken, not a settled one.
+  const dots = await Effect.runPromise(
+    Effect.scoped(
+      AtomRegistry.mount(appAtomRegistry, atom).pipe(
+        Effect.andThen(AtomRegistry.getResult(appAtomRegistry, atom, { suspendOnWaiting: false })),
+      ),
+    ),
+  );
+  const first = dots[0];
+  if (first === undefined) throw new Error(m(msg("There is no Dot to call.")));
+  return first.id;
+}
+
 /** `openThread` shows the Dot's thread once it exists, before the call connects. */
 async function startDotCall(
   environmentId: EnvironmentId,
@@ -214,10 +232,18 @@ async function startDotCall(
     void hangUpDotCall();
     reportFailure(title, error);
   };
+  let dotId: DotId;
+  try {
+    dotId = await firstDotId(environmentId);
+  } catch (error) {
+    fail(error);
+    return;
+  }
+  if (!attempt.isCurrent()) return;
   const ensured = await runAtomCommand(
     appAtomRegistry,
     dotEnsure,
-    { environmentId, input: {} },
+    { environmentId, input: { dotId } },
     { reportFailure: false },
   );
   if (!attempt.isCurrent()) return;
@@ -285,7 +311,7 @@ async function startDotCall(
   const started = await runAtomCommand(
     appAtomRegistry,
     dotCallStart,
-    { environmentId, input: { threadId: ensured.value.threadId, sdp: pc.localDescription!.sdp } },
+    { environmentId, input: { dotId, sdp: pc.localDescription!.sdp } },
     { reportFailure: false },
   );
   if (!attempt.isCurrent()) {
@@ -367,14 +393,19 @@ export function pickUpDotCall(
     void startDotCall(environmentId, openThread);
     return;
   }
-  void runAtomCommand(
-    appAtomRegistry,
-    dotEnsure,
-    { environmentId, input: {} },
-    { reportFailure: false },
-  ).then((ensured) => {
-    if (ensured._tag === "Success") openThread(ensured.value.threadId);
-  });
+  void firstDotId(environmentId)
+    .then((dotId) =>
+      runAtomCommand(
+        appAtomRegistry,
+        dotEnsure,
+        { environmentId, input: { dotId } },
+        { reportFailure: false },
+      ),
+    )
+    .then((ensured) => {
+      if (ensured._tag === "Success") openThread(ensured.value.threadId);
+    })
+    .catch((error: unknown) => reportFailure(m(msg("Couldn't call the Dot")), error));
 }
 
 /** Holding right Shift talks while the microphone is muted. */

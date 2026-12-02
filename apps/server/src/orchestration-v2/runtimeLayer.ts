@@ -396,6 +396,13 @@ export const layer = Layer.mergeAll(
   layerLegacyV1ThreadImporterProvided,
 );
 
+/** What the Dot needs from orchestration; its tests build the Dot on the same layers. */
+export const layerDotServiceDependencies = Layer.mergeAll(
+  layerThreadLaunchProvided,
+  layerThreadManagementProvided,
+  layerOrchestratorProvided,
+);
+
 export const layerProduction = Layer.mergeAll(
   WorktreeBranchSync.layer.pipe(
     Layer.provide(Layer.merge(layerThreadManagementProvided, ProjectionStore.layer)),
@@ -421,15 +428,7 @@ export const layerProduction = Layer.mergeAll(
   layerProviderContinuationWorkerProvided,
   layerAgentSessionScannerProvided,
   layerAgentSessionImporterProvided,
-  DotService.layer.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        layerThreadLaunchProvided,
-        layerThreadManagementProvided,
-        layerOrchestratorProvided,
-      ),
-    ),
-  ),
+  DotService.layer.pipe(Layer.provide(layerDotServiceDependencies)),
   EffectOutbox.layerPruneWorker.pipe(Layer.provide(EffectOutbox.layer)),
 ).pipe(
   Layer.provide(ResourceCleanupService.layer.pipe(Layer.provide(layerScheduledTaskProvided))),

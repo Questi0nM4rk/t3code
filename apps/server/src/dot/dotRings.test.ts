@@ -19,7 +19,7 @@ const ring = (threadId: ThreadId, title: string, message: string) => ({
   threadId,
   title,
   message,
-  dotThreadId: dot,
+  dotThreadIds: [dot],
 });
 
 describe("makeDotRingQueue", () => {

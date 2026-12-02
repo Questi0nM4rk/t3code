@@ -1,12 +1,11 @@
-import type { DotRing } from "@t3tools/contracts";
+import type { Dot, DotRing } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { PhoneOffIcon } from "lucide-react";
 import { T, useGT, Var } from "gt-react";
 import { useEffect } from "react";
 
-import { DotOrb, generateOrbLook } from "../../dot-orb";
-import { dotCallView, dotRings } from "../../state/dot";
-import { useProjects, useServerConfigs, useThreadShells } from "../../state/entities";
+import { DotOrb } from "../../dot-orb";
+import { dotCallView, dotList, dotRings } from "../../state/dot";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { cn } from "../../lib/utils";
@@ -19,7 +18,7 @@ import {
   useDotCallStore,
 } from "./dotCall";
 import type { DotCallView } from "./dotCallView";
-import { dotOrbState, findDotThreadId, orbSeed } from "./dotOrbState";
+import { dotOrbState } from "./dotOrbState";
 
 const DOT_ORB_SIZE = 32;
 
@@ -27,23 +26,23 @@ const DOT_ORB_SIZE = 32;
 function DotOrbLive(props: { readonly relaying: boolean }) {
   const call = useDotCallStore();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const serverConfigs = useServerConfigs();
-  const projects = useProjects();
-  const threads = useThreadShells();
   const environmentId = call.environmentId ?? primaryEnvironmentId;
-  const dotThreadId = findDotThreadId({
-    environmentId,
-    dotWorkspaceRoot:
-      environmentId === null ? undefined : serverConfigs.get(environmentId)?.dotWorkspaceRoot,
-    projects,
-    threads,
-  });
-  // One look per Dot thread; before the Dot exists it uses a fixed seed.
-  const look = generateOrbLook(orbSeed(dotThreadId ?? "dot"));
+  const { data: dots } = useEnvironmentQuery<ReadonlyArray<Dot>, unknown>(
+    environmentId === null ? null : dotList({ environmentId, input: {} }),
+  );
+  // The footer shows the first Dot; until the list arrives, nothing is drawn in its place.
+  const look = dots?.[0]?.look;
   const { state, level } = dotOrbState({ ...call, relaying: props.relaying });
   return (
-    <span className="block" data-orb-state={state} data-testid="dot-orb">
-      <DotOrb look={look} state={state} level={level} size={DOT_ORB_SIZE} />
+    <span
+      className="block"
+      style={{ width: DOT_ORB_SIZE, height: DOT_ORB_SIZE }}
+      data-orb-state={state}
+      data-testid="dot-orb"
+    >
+      {look === undefined ? null : (
+        <DotOrb look={look} state={state} level={level} size={DOT_ORB_SIZE} />
+      )}
     </span>
   );
 }

@@ -1,4 +1,4 @@
-import { faceContrast, isHexColor, ORB_MIN_FACE_CONTRAST } from "./orbColor";
+import { faceContrast, isHexColor, ORB_MIN_FACE_CONTRAST } from "@t3tools/shared/orbColor";
 import {
   ORB_BULGE_LIMIT,
   ORB_BULGE_STEP,
@@ -6,7 +6,7 @@ import {
   snapToStep,
   type OrbFaceKey,
   type OrbLook,
-} from "./orbLook";
+} from "@t3tools/shared/orbLook";
 
 const ORB_BULGE_SLIDER = {
   min: -ORB_BULGE_LIMIT,

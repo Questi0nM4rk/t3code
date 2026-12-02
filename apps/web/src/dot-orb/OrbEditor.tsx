@@ -4,7 +4,7 @@ import { useId, useState, type CSSProperties } from "react";
 import { Button } from "~/components/ui/button";
 import { ColorHueSlider, ColorSaturationValuePlane } from "~/components/ui/color-picker";
 import { hexToHsv, hsvToHex, type HsvColor } from "~/lib/color";
-import { faceContrast, ORB_MIN_FACE_CONTRAST } from "./orbColor";
+import { faceContrast, ORB_MIN_FACE_CONTRAST } from "@t3tools/shared/orbColor";
 import { setBulge, setFaceParam, setStopColor } from "./orbEdit";
 import {
   generateOrbLook,
@@ -15,7 +15,7 @@ import {
   orbLookProblems,
   type OrbFaceKey,
   type OrbLook,
-} from "./orbLook";
+} from "@t3tools/shared/orbLook";
 import { reconcilePickerColor, type PickerColor } from "./orbPicker";
 import { OrbPreview } from "./OrbPreview";
 

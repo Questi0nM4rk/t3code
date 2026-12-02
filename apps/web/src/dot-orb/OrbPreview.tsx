@@ -5,7 +5,7 @@ import { Button } from "~/components/ui/button";
 import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
 import { DotOrb } from "./DotOrb";
 import { isVoicedState, simulatedVoiceLevel, type OrbState } from "./orbGeometry";
-import type { OrbLook } from "./orbLook";
+import type { OrbLook } from "@t3tools/shared/orbLook";
 
 const ORB_STATES: readonly OrbState[] = ["idle", "listening", "thinking", "speaking", "muted"];
 const SMALL_SIZES = [32, 48] as const;
