@@ -15,6 +15,7 @@ const live: DotOrbInput = {
   voiceActive: false,
   micActive: false,
   relaying: false,
+  ringing: false,
 };
 
 describe("dotOrbState", () => {
@@ -24,6 +25,22 @@ describe("dotOrbState", () => {
     ).toEqual({
       state: "idle",
       level: 0,
+    });
+  });
+
+  it("rings while a ring waits and no call runs", () => {
+    expect(dotOrbState({ ...live, phase: "idle", ringing: true })).toEqual({
+      state: "ringing",
+      level: 0,
+    });
+    expect(dotOrbState({ ...live, phase: "connecting", ringing: true }).state).toBe("idle");
+  });
+
+  it("shows the call, not the ring, while a call is live", () => {
+    expect(dotOrbState({ ...live, ringing: true }).state).toBe("idle");
+    expect(dotOrbState({ ...live, ringing: true, voiceActive: true, voiceLevel: 0.5 })).toEqual({
+      state: "speaking",
+      level: 0.5,
     });
   });
 

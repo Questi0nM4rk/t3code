@@ -102,16 +102,19 @@ function DotTile(props: {
         }}
       >
         <span className="relative block">
-          {props.ringing ? (
-            <span
-              aria-hidden
-              className="absolute inset-0 rounded-full bg-primary/40 motion-safe:animate-ping"
-            />
-          ) : null}
           {props.inCall ? (
-            <DotOrbLive look={props.dot.look} relaying={props.relaying} size={ROW_ORB_SIZE} />
+            <DotOrbLive
+              look={props.dot.look}
+              relaying={props.relaying}
+              ringing={false}
+              size={ROW_ORB_SIZE}
+            />
           ) : (
-            <DotOrb look={props.dot.look} state="idle" size={ROW_ORB_SIZE} />
+            <DotOrb
+              look={props.dot.look}
+              state={props.ringing ? "ringing" : "idle"}
+              size={ROW_ORB_SIZE}
+            />
           )}
           {props.ringCount > 0 ? (
             <span
@@ -273,7 +276,8 @@ export function DotPanel(props: {
       <div
         role="group"
         aria-label={gt("Dots")}
-        className="flex min-w-0 gap-1 overflow-x-auto pb-1"
+        // The scroll box clips: pt-3.5 and px-1 give a ringing tile's widest wave (1.9 times the orb) room.
+        className="flex min-w-0 gap-1 overflow-x-auto px-1 pt-3.5 pb-1"
         data-testid="dot-row"
       >
         {props.dots.map((dot) => (

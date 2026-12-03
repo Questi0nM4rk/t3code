@@ -1,6 +1,6 @@
 import type { OrbFace } from "@t3tools/shared/orbLook";
 
-export type OrbState = "idle" | "listening" | "thinking" | "speaking" | "muted";
+export type OrbState = "idle" | "ringing" | "listening" | "thinking" | "speaking" | "muted";
 
 /** Radius of the resting body in the drawing's own units. */
 const ORB_RADIUS = 40;
@@ -9,6 +9,8 @@ export const ORB_VIEW = 50;
 
 /** How far the voice level pushes a point out or in, as a fraction of the radius. */
 const WOBBLE = 0.14;
+/** How much the whole orb grows at full voice level: 1.3 times its size. */
+const VOICE_SWELL = 0.3;
 const POINT_SPEED = [1.7, 2.3, 1.9, 2.9, 2.1, 2.6, 1.5];
 const POINT_PHASE = [0, 1.3, 2.1, 3.7, 4.4, 5.2, 0.7];
 
@@ -27,6 +29,11 @@ export function normalizeLevel(level: number): number {
 /** Only these two states show the voice; in the others the level is ignored. */
 export function isVoicedState(state: OrbState): boolean {
   return state === "listening" || state === "speaking";
+}
+
+/** The orb's scale for a voice level: its size follows the volume. */
+export function voiceScale(level: number): number {
+  return 1 + normalizeLevel(level) * VOICE_SWELL;
 }
 
 /** Closed Catmull-Rom curve through the points, as cubic Béziers: smooth, no corners. */
@@ -123,7 +130,11 @@ export function faceShape(
   };
 }
 
-/** A made-up voice: bursts of syllables, 0 to 1, for the editor's preview. */
+/**
+ * A made-up voice: bursts of syllables, 0 to 1, for the editor's preview. In tenths, as the call's
+ * level meter gives them, so the preview moves as a call does.
+ */
 export function simulatedVoiceLevel(seconds: number): number {
-  return Math.max(0, Math.sin(seconds * 7) * 0.5 + Math.sin(seconds * 2.3) * 0.5) ** 1.5;
+  const level = Math.max(0, Math.sin(seconds * 7) * 0.5 + Math.sin(seconds * 2.3) * 0.5) ** 1.5;
+  return Math.round(level * 10) / 10;
 }

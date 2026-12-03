@@ -7,7 +7,14 @@ import { DotOrb } from "./DotOrb";
 import { isVoicedState, simulatedVoiceLevel, type OrbState } from "./orbGeometry";
 import type { OrbLook } from "@t3tools/shared/orbLook";
 
-const ORB_STATES: readonly OrbState[] = ["idle", "listening", "thinking", "speaking", "muted"];
+const ORB_STATES: readonly OrbState[] = [
+  "idle",
+  "ringing",
+  "listening",
+  "thinking",
+  "speaking",
+  "muted",
+];
 const SMALL_SIZES = [32, 48] as const;
 
 // Own component so the frame-rate level state re-renders only the orbs, never the editor's sliders.
@@ -40,10 +47,11 @@ export function OrbPreview({ look }: { look: OrbLook }) {
   const gt = useGT();
   const [state, setState] = useState<OrbState>("idle");
   const [simulating, setSimulating] = useState(false);
-  // The button stays pressed in Idle, Thinking and Muted, but no frame is asked for there.
+  // The button stays pressed in the states without a voice, but no frame is asked for there.
   const voiceRunning = simulating && isVoicedState(state);
   const stateLabels: Record<OrbState, string> = {
     idle: gt("Idle"),
+    ringing: gt("Ringing"),
     listening: gt("Listening"),
     thinking: gt("Thinking"),
     speaking: gt("Speaking"),

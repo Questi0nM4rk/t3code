@@ -231,6 +231,10 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --animate-stash-pulse-row: stash-pulse-row 1400ms;
   --animate-stash-pulse-row-alt: stash-pulse-row-alt 1400ms;
   --animate-stash-pulse-count: stash-pulse-count 1400ms step-start;
+  /* A ringing Dot orb's waves and a thinking orb's turning body, both on HTML boxes (scale,
+     opacity, rotate), so the compositor runs them. The orb's size per state is in DotOrb. */
+  --animate-orb-wave: orb-wave 2.4s ease-out infinite;
+  --animate-orb-spin: orb-spin 2.4s linear infinite;
   --color-warning-foreground: var(--warning-foreground);
   --color-warning: var(--warning);
   --color-warning-surface: var(--warning-surface);
@@ -358,6 +362,21 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     100% {
       opacity: 0;
       scale: 2;
+    }
+  }
+  @keyframes orb-wave {
+    0% {
+      opacity: 0.8;
+      scale: 1;
+    }
+    100% {
+      opacity: 0;
+      scale: 1.9;
+    }
+  }
+  @keyframes orb-spin {
+    to {
+      rotate: 360deg;
     }
   }
 }

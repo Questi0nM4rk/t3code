@@ -8,10 +8,15 @@ import { dotOrbState } from "./dotOrbState";
 export function DotOrbLive(props: {
   readonly look: DotLook | undefined;
   readonly relaying: boolean;
+  readonly ringing: boolean;
   readonly size: number;
 }) {
   const call = useDotCallStore();
-  const { state, level } = dotOrbState({ ...call, relaying: props.relaying });
+  const { state, level } = dotOrbState({
+    ...call,
+    relaying: props.relaying,
+    ringing: props.ringing,
+  });
   return (
     <span
       className="block"
