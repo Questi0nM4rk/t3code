@@ -1,4 +1,4 @@
-import type { DotCallEvent } from "@t3tools/contracts";
+import { type DotCallEvent, DotId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { EMPTY_DOT_CALL_VIEW, reduceDotCallView } from "./dotCallView";
@@ -73,6 +73,13 @@ describe("reduceDotCallView", () => {
       { type: "closed", reason: "transport closed" },
     ]);
     expect(view).toMatchObject({ working: [], closed: true, closedReason: "transport closed" });
+    expect(view.transfer).toBeNull();
+  });
+
+  it("keeps the transfer the call closed with, for the client to call that Dot", () => {
+    const transfer = { dotId: DotId.make("jeff"), handover: "The owner wants the build status." };
+    const view = play([{ type: "closed", reason: "Transferred to Jeff.", transfer }]);
+    expect(view).toMatchObject({ closed: true, closedReason: "Transferred to Jeff.", transfer });
   });
 
   it("keeps only the latest captions", () => {

@@ -1,4 +1,4 @@
-import type { DotId, DotRing } from "@t3tools/contracts";
+import { DOT_HANDOVER_MAX_LENGTH, type DotId, type DotRing } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
 /**
@@ -116,7 +116,11 @@ export function pickTransfer(
   | { readonly ok: false; readonly text: string } {
   const decoded = decodeTransferArguments(args);
   const said = decoded._tag === "Some" ? decoded.value.dot.trim() : "";
-  const handover = decoded._tag === "Some" ? decoded.value.handover.trim() : "";
+  // Capped where it enters, so it fits the contract of the call it starts.
+  const handover =
+    decoded._tag === "Some"
+      ? decoded.value.handover.trim().slice(0, DOT_HANDOVER_MAX_LENGTH).trim()
+      : "";
   if (said === "" || handover === "") return { ok: false, text: lines.badTransfer };
   const key = (name: string) => name.trim().toLowerCase();
   const dot = dots.find((candidate) => key(candidate.name) === key(said));

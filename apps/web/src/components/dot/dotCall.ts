@@ -341,11 +341,23 @@ async function startDotCall(
     talkHeld: false,
   };
   active = call;
-  // A dropped connection ends the call at any point, not only while it connects.
+  // A dropped connection ends the call at any point, not only while it connects. Once the server
+  // holds the call, it is asked to stop, and its `closed` event ends the call here: that event may
+  // carry a transfer, which a hang-up here would drop.
   pc.addEventListener("connectionstatechange", () => {
-    if (pc.connectionState === "failed" || pc.connectionState === "closed") {
-      if (active === call) void hangUpDotCall();
+    if (pc.connectionState !== "failed" && pc.connectionState !== "closed") return;
+    if (active !== call) return;
+    const { sessionId } = useDotCallStore.getState();
+    if (sessionId === null) {
+      void hangUpDotCall();
+      return;
     }
+    void runAtomCommand(
+      appAtomRegistry,
+      dotCallStop,
+      { environmentId, input: { sessionId } },
+      { reportFailure: false },
+    );
   });
 
   try {

@@ -797,29 +797,29 @@ const make = Effect.gen(function* () {
     const scope = yield* Scope.make();
     const events = yield* Queue.unbounded<DotCallEvent, Cause.Done>();
     const emit = (event: DotCallEvent) => Queue.offer(events, event).pipe(Effect.asVoid);
-    let closedReason: string | null = null;
-    let closedTransfer: DotCallTransfer | undefined;
+    // Why the call ends, set once: the first end wins whole, reason and transfer together.
+    let ending: { readonly reason: string | null; readonly transfer?: DotCallTransfer } | null =
+      null;
+    const claimEnd = (reason: string | null, transfer?: DotCallTransfer) =>
+      Effect.sync(() => {
+        if (ending !== null) return false;
+        ending = transfer === undefined ? { reason } : { reason, transfer };
+        return true;
+      });
     // However the call ends, the client hears `closed` last and then the stream ends.
     yield* Scope.addFinalizer(scope, Queue.end(events));
     yield* Scope.addFinalizer(
       scope,
-      Effect.suspend(() =>
-        emit({
-          type: "closed",
-          reason: closedReason,
-          ...(closedTransfer === undefined ? {} : { transfer: closedTransfer }),
-        }),
-      ),
+      Effect.suspend(() => emit({ type: "closed", reason: null, ...ending })),
     );
     // A handler runs inside the call's own scope, so it ends the call from outside it.
-    const endCall = (reason: string | null, transfer?: DotCallTransfer) =>
-      Effect.sync(() => {
-        closedReason ??= reason;
-        closedTransfer ??= transfer;
-      }).pipe(Effect.andThen(Effect.forkDetach(calls.stop(sessionId))), Effect.asVoid);
+    const stopCall = Effect.forkDetach(calls.stop(sessionId)).pipe(Effect.asVoid);
+    const endCall = (reason: string | null) => claimEnd(reason).pipe(Effect.andThen(stopCall));
     yield* Scope.addFinalizer(
       scope,
-      Effect.suspend(() => Effect.logInfo("Dot call ended", { sessionId, reason: closedReason })),
+      Effect.suspend(() =>
+        Effect.logInfo("Dot call ended", { sessionId, reason: ending?.reason ?? null }),
+      ),
     );
     yield* calls.begin({ sessionId, scope, events });
     yield* Effect.logInfo("Dot call started", { sessionId, voice: dot.voice.voice ?? null });
@@ -859,10 +859,13 @@ const make = Effect.gen(function* () {
       );
       // What the voice said, so the pick-up knows its report was spoken.
       const voiceSaid = yield* PubSub.unbounded<string>();
+      // The voice's lines and the helper's turn ends, in the order Codex sent them.
+      const callSignals = yield* PubSub.unbounded<"said" | "turn-done">();
       yield* client.handleServerNotification("thread/realtime/transcript/done", (payload) =>
         payload.role === "assistant"
           ? emit({ type: "transcript.done", role: "assistant", text: payload.text }).pipe(
               Effect.andThen(PubSub.publish(voiceSaid, payload.text)),
+              Effect.andThen(PubSub.publish(callSignals, "said")),
             )
           : payload.role === "user"
             ? emit({ type: "transcript.done", role: payload.role, text: payload.text })
@@ -907,10 +910,9 @@ const make = Effect.gen(function* () {
         return say(lines.ack).pipe(Effect.forkIn(scope), Effect.asVoid);
       });
       // The helper's turns as they end: its answer then goes to the voice.
-      const helperTurnDone = yield* PubSub.unbounded<void>();
       yield* client.handleServerNotification("turn/completed", (payload) =>
         payload.threadId === realtimeThreadId
-          ? PubSub.publish(helperTurnDone, undefined).pipe(Effect.asVoid)
+          ? PubSub.publish(callSignals, "turn-done").pipe(Effect.asVoid)
           : Effect.void,
       );
       // The rings this call's voice reported, for `who_called`.
@@ -918,31 +920,33 @@ const make = Effect.gen(function* () {
       const toolLines = voiceToolLines(czech);
       const answered = (text: string) =>
         Effect.succeed({ success: true, contentItems: [{ type: "inputText" as const, text }] });
-      // Hang-up and transfer end the call once the voice said the helper's answer: the end of the
-      // helper's turn, then the voice's next line; or after LAST_LINE_TIMEOUT.
-      const endAfterLastLine = (reason: string, transfer?: DotCallTransfer) =>
-        Effect.scoped(
-          Effect.gen(function* () {
-            const turns = yield* PubSub.subscribe(helperTurnDone);
-            yield* Stream.fromSubscription(turns).pipe(Stream.take(1), Stream.runDrain);
-            const heard = yield* PubSub.subscribe(voiceSaid);
-            yield* Stream.fromSubscription(heard).pipe(Stream.take(1), Stream.runDrain);
-          }),
-        ).pipe(
+      // Hang-up and transfer claim the end at once, then end the call once the voice said the
+      // helper's answer: the end of the helper's turn, then the voice's next line; or after
+      // LAST_LINE_TIMEOUT. The signals are subscribed before the tool answers, so none is missed.
+      // A later end request finds the end claimed and changes nothing.
+      const endAfterLastLine = Effect.fn("DotService.endAfterLastLine")(function* (
+        reason: string,
+        transfer?: DotCallTransfer,
+      ) {
+        if (!(yield* claimEnd(reason, transfer))) return;
+        const signals = yield* PubSub.subscribe(callSignals).pipe(Scope.provide(scope));
+        yield* Stream.fromSubscription(signals).pipe(
+          Stream.dropWhile((signal) => signal !== "turn-done"),
+          Stream.filter((signal) => signal === "said"),
+          Stream.take(1),
+          Stream.runDrain,
           Effect.timeoutOption(LAST_LINE_TIMEOUT),
-          Effect.andThen(endCall(reason, transfer)),
+          Effect.andThen(stopCall),
           Effect.forkIn(scope),
         );
+      });
       // Registered before the realtime session starts, the only source of tool calls. The voice
       // tools are answered from T3's own state and never wait on Codex.
       yield* client.handleServerRequest("item/tool/call", (payload) => {
         if (payload.tool !== DOT_RELAY_TOOL.name) {
           return Effect.gen(function* () {
-            yield* Effect.logInfo(`Dot voice tool: ${payload.tool}`, {
-              sessionId,
-              tool: payload.tool,
-              arguments: payload.arguments,
-            });
+            // The arguments carry the owner's words, so only the tool is logged.
+            yield* Effect.logInfo(`Dot voice tool: ${payload.tool}`, { sessionId });
             switch (payload.tool) {
               case DOT_HANG_UP_TOOL.name:
                 yield* endAfterLastLine("Hung up by the voice.");
@@ -960,7 +964,7 @@ const make = Effect.gen(function* () {
                 yield* Effect.logInfo(`Dot call transferred to ${picked.dot.name}`, {
                   sessionId,
                   to: picked.dot.id,
-                  handover: picked.handover,
+                  handoverLength: picked.handover.length,
                 });
                 yield* endAfterLastLine(`Transferred to ${picked.dot.name}.`, {
                   dotId: picked.dot.id,

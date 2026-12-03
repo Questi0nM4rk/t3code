@@ -1,0 +1,138 @@
+{
+  "toolCalls": {
+    "list_dots": {
+      "method": "item/tool/call",
+      "id": 0,
+      "params": {
+        "threadId": "01a2398b-ce8c-7780-83ea-e5028af2efcc",
+        "turnId": "01a23a3a-dbf5-7403-bb01-19ce04ee2441",
+        "callId": "exec-c3dfe1bc-061b-424a-9821-fac245b0843a",
+        "namespace": null,
+        "tool": "list_dots",
+        "arguments": {}
+      }
+    },
+    "who_called": {
+      "method": "item/tool/call",
+      "id": 2,
+      "params": {
+        "threadId": "01a2398b-ce8c-7780-83ea-e5028af2efcc",
+        "turnId": "01a23a3b-cc91-7883-89a1-bfefb7ae8cb6",
+        "callId": "exec-8dbc3e90-24a4-4ed4-966b-b81277fb5237",
+        "namespace": null,
+        "tool": "who_called",
+        "arguments": {}
+      }
+    },
+    "transfer": {
+      "method": "item/tool/call",
+      "id": 3,
+      "params": {
+        "threadId": "01a2398b-ce8c-7780-83ea-e5028af2efcc",
+        "turnId": "01a23a3c-873f-7462-9feb-ad721e92aaba",
+        "callId": "exec-5571a3f7-b386-41c8-b991-75f27044cfbb",
+        "namespace": null,
+        "tool": "transfer",
+        "arguments": {
+          "dot": "Jeff",
+          "handover": "The owner wants the build status."
+        }
+      }
+    },
+    "hang_up": {
+      "method": "item/tool/call",
+      "id": 0,
+      "params": {
+        "threadId": "01a2398b-ce8c-7780-83ea-e5028af2efcc",
+        "turnId": "01a23a3f-50fe-78e2-92e4-63645e1920d1",
+        "callId": "exec-55813763-c8f1-41f8-b8cd-88e3eb5b4c79",
+        "namespace": null,
+        "tool": "hang_up",
+        "arguments": {}
+      }
+    }
+  },
+  "lastLine": {
+    "tool": "transfer",
+    "toolCall": {
+      "method": "item/tool/call",
+      "id": 3,
+      "params": {
+        "threadId": "01a2398b-ce8c-7780-83ea-e5028af2efcc",
+        "turnId": "01a23a3c-873f-7462-9feb-ad721e92aaba",
+        "callId": "exec-5571a3f7-b386-41c8-b991-75f27044cfbb",
+        "namespace": null,
+        "tool": "transfer",
+        "arguments": {
+          "dot": "Jeff",
+          "handover": "The owner wants the build status."
+        }
+      }
+    },
+    "turnCompleted": {
+      "method": "turn/completed",
+      "params": {
+        "threadId": "01a2398b-ce8c-7780-83ea-e5028af2efcc",
+        "turn": {
+          "id": "01a23a3c-873f-7462-9feb-ad721e92aaba",
+          "rootTurnId": "01a23a3c-873f-7462-9feb-ad721e92aaba",
+          "items": [
+            {
+              "type": "agentMessage",
+              "moderation": null,
+              "id": "msg_026d7f7323bf2b5e016b10f4e232a487d2ba5e67ed08ae7dd5",
+              "text": "Transferring you to Jeff.",
+              "phase": "final_answer",
+              "memoryCitation": null,
+              "delivery": null,
+              "questions": null,
+              "startedAtMs": 1796273378224,
+              "completedAtMs": 1796273378314
+            }
+          ],
+          "itemsView": "summary",
+          "status": "completed",
+          "error": null,
+          "startedAt": 1796273375,
+          "completedAt": 1796273378,
+          "durationMs": 3270
+        }
+      },
+      "emittedAtMs": 1796273378322
+    },
+    "transcriptDone": {
+      "method": "thread/realtime/transcript/done",
+      "params": {
+        "threadId": "01a2398b-ce8c-7780-83ea-e5028af2efcc",
+        "role": "assistant",
+        "text": " Okay, I’m handing you to Jeff now."
+      },
+      "emittedAtMs": 1796273382657
+    }
+  },
+  "appendTextResult": {},
+  "handover": {
+    "handover": "The owner wants the build status.",
+    "transcriptDone": {
+      "method": "thread/realtime/transcript/done",
+      "params": {
+        "threadId": "01a2398b-ce8c-7780-83ea-e5028af2efcc",
+        "role": "assistant",
+        "text": " Hi—welcome in. I hear you’re looking for the build status."
+      },
+      "emittedAtMs": 1796273396106
+    }
+  },
+  "report": {
+    "text": "The Build check says the build passed and it’s ready to deploy.",
+    "transcriptDone": {
+      "method": "thread/realtime/transcript/done",
+      "params": {
+        "threadId": "01a2398b-ce8c-7780-83ea-e5028af2efcc",
+        "role": "assistant",
+        "text": "The build for T3 passed and it’s ready to deploy."
+      },
+      "emittedAtMs": 1796273257460
+    }
+  }
+}
