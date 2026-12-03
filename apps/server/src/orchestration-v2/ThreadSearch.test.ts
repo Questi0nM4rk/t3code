@@ -25,7 +25,6 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
 
-import { HiddenDotProjects } from "../dot/dotThreads.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { rebuildMessageSearch } from "./messageSearchIndex.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -1384,19 +1383,18 @@ it.layer(layerTest)("ThreadSearch.searchThreads", (it) => {
         projections.apply,
         { discard: true },
       );
-      const hiddenDot = Effect.provideService(
-        HiddenDotProjects,
-        Effect.succeed(new Set([dotProject])),
-      );
+      const excludedProjectIds = [dotProject];
       const ids = (matches: ReadonlyArray<{ readonly threadId: ThreadId }>) =>
         matches.map((match) => match.threadId);
 
       assert.deepStrictEqual(
-        ids((yield* search.searchThreads({ query: "plover", limit: 1 }).pipe(hiddenDot)).matches),
+        ids(
+          (yield* search.searchThreads({ query: "plover", limit: 1, excludedProjectIds })).matches,
+        ),
         [normal],
       );
       assert.deepStrictEqual(
-        ids((yield* search.search({ query: "plover", limit: 1 }).pipe(hiddenDot)).matches),
+        ids((yield* search.search({ query: "plover", limit: 1, excludedProjectIds })).matches),
         [normal],
       );
       // Without the exclusion the Dot's thread takes the slot.

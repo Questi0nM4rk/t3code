@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { type EnvironmentId, WS_METHODS } from "@t3tools/contracts";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   createEnvironmentRpcCommand,
   createEnvironmentRpcSubscriptionAtomFamily,
@@ -47,6 +48,21 @@ const dotWorkspaceRootsAtom = Atom.make((get) => {
 
 export function useDotWorkspaceRoots(): ReadonlyMap<EnvironmentId, ReadonlySet<string>> {
   return useAtomValue(dotWorkspaceRootsAtom);
+}
+
+/** The thread of every Dot, by `threadKey`: a Dot thread has no shell row, and its route must open. */
+const dotThreadKeysAtom = Atom.make((get) => {
+  const keys = new Set<string>();
+  for (const environmentId of get(environmentPresentations.serverConfigsAtom).keys()) {
+    for (const dot of AsyncResult.getOrElse(get(dotList({ environmentId, input: {} })), () => [])) {
+      if (dot.threadId !== null) keys.add(threadKey({ environmentId, threadId: dot.threadId }));
+    }
+  }
+  return keys as ReadonlySet<string>;
+}).pipe(Atom.withLabel("environment-dot-thread-keys"));
+
+export function useDotThreadKeys(): ReadonlySet<string> {
+  return useAtomValue(dotThreadKeysAtom);
 }
 
 export const dotEnsure = createEnvironmentRpcCommand(connectionAtomRuntime, {

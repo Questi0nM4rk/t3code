@@ -23,7 +23,6 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { HiddenDotProjects } from "../dot/dotThreads.ts";
 import {
   messageSearchTokens,
   foldSearchQuery,
@@ -341,6 +340,11 @@ const TitleCandidateRow = Schema.Struct({
   latestUserMessageAt: Schema.NullOr(IsoDateTime),
 });
 
+/** Projects whose threads a search never returns, left out before its limit. */
+interface ExcludedProjects {
+  readonly excludedProjectIds?: ReadonlyArray<ProjectId> | undefined;
+}
+
 export interface ThreadSearchHit {
   readonly threadId: ThreadId;
   readonly projectId: ProjectId;
@@ -355,14 +359,15 @@ export class ThreadSearch extends Context.Service<
   {
     /** Message text matches, for clients that rank their own thread list. */
     readonly search: (
-      input: OrchestrationSearchThreadsInput,
+      input: OrchestrationSearchThreadsInput & ExcludedProjects,
     ) => Effect.Effect<OrchestrationSearchThreadsResult, ThreadSearchError>;
     /**
      * Title, branch, pull request, and project matches ranked as the command
      * palette ranks them, then message matches for the remaining threads.
      */
     readonly searchThreads: (
-      input: OrchestrationSearchThreadsInput & { readonly projectId?: ProjectId | undefined },
+      input: OrchestrationSearchThreadsInput &
+        ExcludedProjects & { readonly projectId?: ProjectId | undefined },
     ) => Effect.Effect<{ readonly matches: ReadonlyArray<ThreadSearchHit> }, ThreadSearchError>;
     /**
      * The settled threads before `before` that clients omitting older settled threads should
@@ -376,6 +381,7 @@ export class ThreadSearch extends Context.Service<
       /** The caller's name for this environment, which its palette also matches. */
       readonly environmentLabel?: string | undefined;
       readonly messageThreadIds: ReadonlyArray<ThreadId>;
+      readonly excludedProjectIds?: ReadonlyArray<ProjectId> | undefined;
     }) => Effect.Effect<ReadonlyArray<ThreadId>, ThreadSearchError>;
   }
 >()("t3/orchestration-v2/ThreadSearch") {}
@@ -504,11 +510,6 @@ export const make = Effect.gen(function* () {
     `,
   });
 
-  // The projects of the Dots: their threads are not part of any search.
-  const hiddenProjectIds = Effect.gen(function* () {
-    return [...(yield* yield* HiddenDotProjects)];
-  });
-
   const read = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     sql.withTransaction(effect).pipe(
       NodeSqliteClient.readOnly,
@@ -524,13 +525,14 @@ export const make = Effect.gen(function* () {
   // A project scope applies before ranking, so other projects' stronger hits
   // cannot use up the limit.
   const searchMessages = Effect.fn("ThreadSearch.search")(function* (
-    input: OrchestrationSearchThreadsInput & {
-      readonly projectId: ProjectId | null;
-      /** Threads the caller already lists, which must not use up the limit. */
-      readonly excludedThreadIds?: ReadonlySet<ThreadId>;
-      /** Off for an agent's search, which has no use for the user's picks. */
-      readonly picks?: boolean;
-    },
+    input: OrchestrationSearchThreadsInput &
+      ExcludedProjects & {
+        readonly projectId: ProjectId | null;
+        /** Threads the caller already lists, which must not use up the limit. */
+        readonly excludedThreadIds?: ReadonlySet<ThreadId>;
+        /** Off for an agent's search, which has no use for the user's picks. */
+        readonly picks?: boolean;
+      },
   ) {
     // One message per thread: the best word match, then what the user wrote,
     // since that is what they remember asking, then the newest by when it was
@@ -561,7 +563,7 @@ export const make = Effect.gen(function* () {
               ...messageSearch,
               projectId: input.projectId,
               excludedThreadIds: [...(input.excludedThreadIds ?? [])],
-              excludedProjectIds: yield* hiddenProjectIds,
+              excludedProjectIds: [...(input.excludedProjectIds ?? [])],
             });
       }),
     );
@@ -639,7 +641,7 @@ export const make = Effect.gen(function* () {
     const candidates = yield* read(
       titleCandidates({
         projectId: input.projectId ?? null,
-        excludedProjectIds: yield* hiddenProjectIds,
+        excludedProjectIds: input.excludedProjectIds ?? [],
       }),
     );
     const subjectById = new Map(
@@ -679,6 +681,7 @@ export const make = Effect.gen(function* () {
       limit: 50,
       projectId: input.projectId ?? null,
       excludedThreadIds: shown,
+      excludedProjectIds: input.excludedProjectIds,
       picks: false,
     });
     const messageHits = matches
@@ -697,14 +700,21 @@ export const make = Effect.gen(function* () {
 
   const searchOlderSettled: ThreadSearch["Service"]["searchOlderSettled"] = Effect.fn(
     "ThreadSearch.searchOlderSettled",
-  )(function* ({ query, before, projectIds, environmentLabel, messageThreadIds }) {
+  )(function* ({
+    query,
+    before,
+    projectIds,
+    environmentLabel,
+    messageThreadIds,
+    excludedProjectIds,
+  }) {
     const normalizedQuery = foldSearchQuery(query);
     const now = DateTime.toEpochMillis(yield* DateTime.now);
     const candidates = yield* read(
       olderSettledTitleCandidates({
         before,
         projectIds: projectIds ?? null,
-        excludedProjectIds: yield* hiddenProjectIds,
+        excludedProjectIds: excludedProjectIds ?? [],
       }),
     );
     const subjectOf = (row: typeof OlderSettledTitleRow.Type): ThreadSearchSubject => ({
@@ -739,7 +749,7 @@ export const make = Effect.gen(function* () {
                 before,
                 threadIds: messageCandidates,
                 projectIds: projectIds ?? null,
-                excludedProjectIds: yield* hiddenProjectIds,
+                excludedProjectIds: excludedProjectIds ?? [],
               }),
             )).map((row) => row.id),
           );
@@ -763,7 +773,7 @@ export const searchThreadsWithOlderSettledRows = Effect.fn(
 )(function* <E1, E2, E3, E4, E5>(input: {
   readonly request: OrchestrationV2SearchThreadsInput;
   readonly search: (
-    input: OrchestrationSearchThreadsInput,
+    input: OrchestrationSearchThreadsInput & ExcludedProjects,
   ) => Effect.Effect<OrchestrationSearchThreadsResult, E1>;
   readonly searchOlderSettled: (
     input: Parameters<ThreadSearch["Service"]["searchOlderSettled"]>[0],
@@ -773,11 +783,15 @@ export const searchThreadsWithOlderSettledRows = Effect.fn(
     threadIds: ReadonlyArray<ThreadId>,
   ) => Effect.Effect<Effect.Effect<OrchestrationV2ThreadShellSnapshot, E4>, E3>;
   readonly latestSequence: Effect.Effect<number, E5>;
+  /** Projects whose threads are left out of both searches, before their limits. */
+  readonly excludedProjectIds?: ReadonlyArray<ProjectId> | undefined;
 }) {
   const { olderSettledBefore, projectIds, environmentLabel, titlesOnly, ...request } =
     input.request;
   const messages: OrchestrationV2SearchThreadsResult =
-    titlesOnly === true ? { matches: [] } : yield* input.search(request);
+    titlesOnly === true
+      ? { matches: [] }
+      : yield* input.search({ ...request, excludedProjectIds: input.excludedProjectIds });
   if (olderSettledBefore === undefined) return messages;
   // Ranked before the rows' transaction, so scoring never holds the shared reader.
   const threadIds = yield* input.searchOlderSettled({
@@ -786,6 +800,7 @@ export const searchThreadsWithOlderSettledRows = Effect.fn(
     projectIds,
     environmentLabel,
     messageThreadIds: messages.matches.map((match) => match.threadId),
+    excludedProjectIds: input.excludedProjectIds,
   });
   const older = yield* loadOlderSettledThreadsPage({
     sql: input.sql,

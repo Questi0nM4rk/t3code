@@ -2123,15 +2123,20 @@ export const layerWsRpc = (
             .searchThreadStream(input)
             .pipe(Stream.mapError((cause) => new OrchestrationV2SearchThreadError({ cause }))),
         [ORCHESTRATION_V2_WS_METHODS.searchThreads]: (input) =>
-          ThreadSearch.searchThreadsWithOlderSettledRows({
-            request: input,
-            search: threadSearch.search,
-            searchOlderSettled: threadSearch.searchOlderSettled,
-            sql,
-            readThreads: (threadIds) =>
-              threadManagement.readShellSnapshot({ location: "active", threadIds }),
-            latestSequence: applicationEvents.latestApplicationSequence,
-          }).pipe(
+          hiddenDotProjects.pipe(
+            Effect.flatMap((hidden) =>
+              ThreadSearch.searchThreadsWithOlderSettledRows({
+                request: input,
+                search: threadSearch.search,
+                searchOlderSettled: threadSearch.searchOlderSettled,
+                sql,
+                readThreads: (threadIds) =>
+                  threadManagement.readShellSnapshot({ location: "active", threadIds }),
+                latestSequence: applicationEvents.latestApplicationSequence,
+                // A Dot's threads are in no search, left out before the limits.
+                excludedProjectIds: [...hidden],
+              }),
+            ),
             Effect.mapError(
               (cause) =>
                 new OrchestrationSearchThreadsError({
