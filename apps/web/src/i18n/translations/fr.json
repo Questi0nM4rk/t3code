@@ -5370,6 +5370,7 @@
   "0af8c44304dae43c": "Réactiver le micro de l'appel au Dot",
   "bd45c2281ad296ce": "Couper le micro de l'appel au Dot",
   "e2b98e122d0c24c3": "Raccrocher l'appel au Dot",
+  "dfe7b5f40fa24b51": "Afficher les Dots",
   "8845e93f6e15a10c": "Parole (Maj droite)",
   "1dbf3c8f8996e12b": [
     "En cours : ",
@@ -5379,8 +5380,19 @@
       "v": "v"
     }
   ],
+  "f5581ef7a634232f": "{name} : raccrochez d'abord l'appel en cours",
+  "8536ed724d697f9b": "Décrocher l'appel avec {name}, {count} en attente",
+  "5a4307bb8093754c": "Appeler {name}",
+  "84eb5e49592c475b": "Appel de {name}…",
+  "891e3af48b495559": "Réactiver le micro de l'appel avec {name}",
+  "dfbd00ab5472b8dd": "Couper le micro de l'appel avec {name}",
+  "1093c29aa1c5a9af": "Raccrocher l'appel avec {name}",
+  "4ae06ef364082740": "{name} : {text}",
+  "331ffcad606c8deb": "Masquer les Dots",
+  "bd315c774fd74674": "Dots",
   "8894c454cffd4453": "Le Dot fonctionne avec Codex. Activez-le dans Réglages → Fournisseurs.",
   "8d1384a812b00e3a": "Autorisez T3 Code à utiliser le micro, puis réessayez.",
+  "6b24507481e0f8ef": "Aucun Dot à appeler.",
   "61e0f23c37733db7": "Impossible d'appeler le Dot",
   "cbd8473db8e1e82f": "L'appel vocal ne s'est pas connecté.",
   "05780a7d2cfae2ef": "Connectez-vous d’abord à un environnement.",

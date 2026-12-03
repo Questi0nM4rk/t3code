@@ -1,10 +1,9 @@
 import type { Dot, DotRing } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { PhoneOffIcon } from "lucide-react";
+import { ChevronUpIcon, PhoneOffIcon } from "lucide-react";
 import { T, useGT, Var } from "gt-react";
-import { useEffect } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
-import { DotOrb } from "../../dot-orb";
 import { dotCallView, dotList, dotRings } from "../../state/dot";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
@@ -12,40 +11,18 @@ import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import {
   hangUpDotCall,
+  pickDot,
   pickUpDotCall,
   setDotTalkHeld,
   toggleDotCall,
+  useActiveDotStore,
   useDotCallStore,
 } from "./dotCall";
 import type { DotCallView } from "./dotCallView";
-import { dotOrbState } from "./dotOrbState";
+import { DotOrbLive } from "./DotOrbLive";
+import { DotPanel } from "./DotPanel";
 
 const DOT_ORB_SIZE = 32;
-
-/** The orb on its own, so level changes and thread updates re-render only it. */
-function DotOrbLive(props: { readonly relaying: boolean }) {
-  const call = useDotCallStore();
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const environmentId = call.environmentId ?? primaryEnvironmentId;
-  const { data: dots } = useEnvironmentQuery<ReadonlyArray<Dot>, unknown>(
-    environmentId === null ? null : dotList({ environmentId, input: {} }),
-  );
-  // The footer shows the first Dot; until the list arrives, nothing is drawn in its place.
-  const look = dots?.[0]?.look;
-  const { state, level } = dotOrbState({ ...call, relaying: props.relaying });
-  return (
-    <span
-      className="block"
-      style={{ width: DOT_ORB_SIZE, height: DOT_ORB_SIZE }}
-      data-orb-state={state}
-      data-testid="dot-orb"
-    >
-      {look === undefined ? null : (
-        <DotOrb look={look} state={state} level={level} size={DOT_ORB_SIZE} />
-      )}
-    </span>
-  );
-}
 
 function DotCallCaptions(props: { readonly view: DotCallView }) {
   const last = props.view.captions.at(-1);
@@ -74,13 +51,27 @@ function DotCallCaptions(props: { readonly view: DotCallView }) {
   );
 }
 
-/** The Dot in the sidebar footer: click to call, click again to mute, right Shift to talk. */
+/**
+ * The active Dot in the sidebar footer: click to call, click again to mute, right Shift to talk.
+ * The chevron opens the Dot panel in its place.
+ */
 export function DotFooterControl() {
   const gt = useGT();
   const phase = useDotCallStore((state) => state.phase);
   const muted = useDotCallStore((state) => state.muted);
   const environmentId = useDotCallStore((state) => state.environmentId);
+  const callDotId = useDotCallStore((state) => state.dotId);
   const sessionId = useDotCallStore((state) => state.sessionId);
+  const activeDotId = useActiveDotStore((state) => state.dotId);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const panelId = useId();
+  // Closing the pane hands focus back to the chevron that opened it.
+  const returnFocus = useRef(false);
+  const focusToggle = (element: HTMLButtonElement | null) => {
+    if (element === null || !returnFocus.current) return;
+    returnFocus.current = false;
+    element.focus();
+  };
   const { data: view } = useEnvironmentQuery<DotCallView, unknown>(
     environmentId !== null && sessionId !== null
       ? dotCallView({ environmentId, input: { sessionId } })
@@ -88,12 +79,20 @@ export function DotFooterControl() {
   );
   const live = phase === "live";
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const ringsEnvironmentId = environmentId ?? primaryEnvironmentId;
+  const dotEnvironmentId = environmentId ?? primaryEnvironmentId;
+  const { data: dots } = useEnvironmentQuery<ReadonlyArray<Dot>, unknown>(
+    dotEnvironmentId === null ? null : dotList({ environmentId: dotEnvironmentId, input: {} }),
+  );
+  const relaying = (view?.working.length ?? 0) > 0;
   const { data: rings } = useEnvironmentQuery<ReadonlyArray<DotRing>, unknown>(
-    ringsEnvironmentId === null ? null : dotRings({ environmentId: ringsEnvironmentId, input: {} }),
+    dotEnvironmentId === null ? null : dotRings({ environmentId: dotEnvironmentId, input: {} }),
   );
   const ringCount = rings?.length ?? 0;
   const ringing = phase === "idle" && ringCount > 0;
+  // A call shows the Dot it talks to; a waiting ring, the first Dot, which a pick-up calls;
+  // otherwise the Dot clicked last. Until the list arrives, nothing is drawn in its place.
+  const activeDot = pickDot(dots ?? [], activeDotId);
+  const shownDot = pickDot(dots ?? [], ringing ? null : (callDotId ?? activeDotId));
   const navigate = useNavigate();
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens to right Shift on the window while a call is live, for push to talk
@@ -123,6 +122,25 @@ export function DotFooterControl() {
           ? gt("Unmute the Dot call")
           : gt("Mute the Dot call");
 
+  if (panelOpen && dots !== null && dotEnvironmentId !== null) {
+    return (
+      <DotPanel
+        id={panelId}
+        environmentId={dotEnvironmentId}
+        dots={dots}
+        selectedDotId={activeDot?.id ?? null}
+        callDotId={callDotId}
+        view={view}
+        ringCount={ringCount}
+        relaying={relaying}
+        onClose={() => {
+          returnFocus.current = true;
+          setPanelOpen(false);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="flex items-center gap-2 px-2" data-testid="dot-footer">
       {/* The orb is the control itself, so it is a plain button the primitive's icon sizing cannot shrink. */}
@@ -134,14 +152,14 @@ export function DotFooterControl() {
         data-ringing={ringing ? ringCount : undefined}
         onClick={() =>
           ringing
-            ? pickUpDotCall(ringsEnvironmentId, (threadId) => {
-                if (ringsEnvironmentId === null) return;
+            ? pickUpDotCall(dotEnvironmentId, (threadId) => {
+                if (dotEnvironmentId === null) return;
                 void navigate({
                   to: "/$environmentId/$threadId",
-                  params: { environmentId: ringsEnvironmentId, threadId },
+                  params: { environmentId: dotEnvironmentId, threadId },
                 });
               })
-            : toggleDotCall()
+            : toggleDotCall(dotEnvironmentId)
         }
       >
         <span className="relative block">
@@ -151,7 +169,7 @@ export function DotFooterControl() {
               className="absolute inset-0 rounded-full bg-primary/40 motion-safe:animate-ping"
             />
           ) : null}
-          <DotOrbLive relaying={(view?.working.length ?? 0) > 0} />
+          <DotOrbLive look={shownDot?.look} relaying={relaying} size={DOT_ORB_SIZE} />
           {/* The count also shows in a call, where a ring waits until the voice has said it. */}
           {ringCount > 0 ? (
             <span
@@ -163,7 +181,11 @@ export function DotFooterControl() {
           ) : null}
         </span>
       </button>
-      {phase === "idle" ? null : view === null ? (
+      {phase === "idle" ? (
+        <p className="min-w-0 flex-1 truncate text-sm" data-testid="dot-footer-name">
+          {shownDot?.name}
+        </p>
+      ) : view === null ? (
         <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{label}</p>
       ) : (
         <DotCallCaptions view={view} />
@@ -179,6 +201,18 @@ export function DotFooterControl() {
           <PhoneOffIcon />
         </Button>
       )}
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        aria-label={gt("Show the Dots")}
+        title={gt("Show the Dots")}
+        aria-expanded={false}
+        data-testid="dot-panel-toggle"
+        ref={focusToggle}
+        onClick={() => setPanelOpen(true)}
+      >
+        <ChevronUpIcon />
+      </Button>
     </div>
   );
 }
