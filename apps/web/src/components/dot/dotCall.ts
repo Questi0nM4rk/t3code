@@ -1,6 +1,6 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { DotCallSessionId, DotId, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { Dot, DotCallSessionId, DotId, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { AtomRegistry } from "effect/reactivity";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -233,21 +233,28 @@ export async function hangUpDotCall(): Promise<void> {
   }
 }
 
-/** The Dot `pickDot` names for `dotId`; null asks for the first Dot. */
-async function dotIdToCall(environmentId: EnvironmentId, dotId: DotId | null): Promise<DotId> {
+async function loadDots(environmentId: EnvironmentId): Promise<ReadonlyArray<Dot>> {
   const atom = dotList({ environmentId, input: {} });
   // The list is a live stream that keeps waiting, so its first value is taken, not a settled one.
-  const dots = await Effect.runPromise(
+  return Effect.runPromise(
     Effect.scoped(
       AtomRegistry.mount(appAtomRegistry, atom).pipe(
         Effect.andThen(AtomRegistry.getResult(appAtomRegistry, atom, { suspendOnWaiting: false })),
       ),
     ),
   );
-  const dot = pickDot(dots, dotId);
-  if (dot === undefined) throw new Error(m(msg("There is no Dot to call.")));
-  return dot.id;
 }
+
+/** The Dot `pickDot` names for `dotId`; null asks for the first Dot. */
+async function dotToCall(environmentId: EnvironmentId, dotId: DotId | null): Promise<Dot> {
+  const dot = pickDot(await loadDots(environmentId), dotId);
+  if (dot === undefined) throw new Error(m(msg("There is no Dot to call.")));
+  return dot;
+}
+
+/** The Dot a pick-up calls, and so the one a waiting ring shows as calling. */
+export const ringingDot = (environmentId: EnvironmentId): Promise<Dot> =>
+  dotToCall(environmentId, null);
 
 /** `openThread` shows the Dot's thread once it exists, before the call connects. */
 async function startDotCall(
@@ -267,7 +274,7 @@ async function startDotCall(
   };
   let dotId: DotId;
   try {
-    dotId = await dotIdToCall(environmentId, wantedDotId);
+    dotId = (await dotToCall(environmentId, wantedDotId)).id;
   } catch (error) {
     fail(error);
     return;
