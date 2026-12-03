@@ -58,8 +58,10 @@ import * as DotService from "./DotService.ts";
 import { HiddenDotProjects } from "./dotThreads.ts";
 // Recorded from a live dev server: the Codex provider's model snapshot, as the Dot reads it.
 import codexModels from "./fixtures/codex-models.json" with { type: "json" };
-// Recorded from `codex app-server` 0.173.0: its answers to initialize (home path neutralized) and
-// thread/realtime/listVoices.
+// Recorded from `codex app-server` 0.173.0 (paths made neutral): initialize, listVoices, and a
+// call's thread/start, realtime start (voice "maple", Chromium's offer), sdp notification (its SDP
+// answer, an ended session's ICE credentials, replaced by a marker) and realtime stop.
+import codexCall from "./fixtures/codex-call.json" with { type: "json" };
 import codexInitialize from "./fixtures/codex-initialize.json" with { type: "json" };
 import codexVoices from "./fixtures/codex-realtime-voices.json" with { type: "json" };
 
@@ -211,11 +213,19 @@ interface CodexRequest {
   readonly params: unknown;
 }
 
+/** The answers recorded from `codex app-server` 0.173.0, by request. */
+const recordedAnswers: Record<string, unknown> = {
+  initialize: codexInitialize,
+  "thread/realtime/listVoices": codexVoices,
+  "thread/start": codexCall.threadStart,
+  "thread/realtime/start": codexCall.realtimeStart,
+  "thread/realtime/stop": codexCall.realtimeStop,
+};
+
 /**
- * A Codex app-server on stdio for the Dot: it answers initialize and listVoices with the recorded
- * frames, every other request with an empty result, and a realtime start with an SDP answer. It
- * records each request it gets and counts the processes ended with their scope. `silentOn` names a request it never
- * answers, as a Codex that hangs.
+ * A Codex app-server on stdio answering only recorded frames, and any other request with an error.
+ * It keeps each request and counts processes ended with their scope. `silentOn` never answers (a
+ * Codex that hangs); `setDown(true)` fails every start (a Codex that cannot run).
  */
 const makeFakeCodex = (options: { readonly silentOn?: string } = {}) =>
   Effect.gen(function* () {
@@ -223,10 +233,12 @@ const makeFakeCodex = (options: { readonly silentOn?: string } = {}) =>
     // Done once Codex holds the request it never answers.
     const silenced = yield* Deferred.make<void>();
     let killed = 0;
+    let down = false;
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
     const spawner = ChildProcessSpawner.make(() =>
       Effect.gen(function* () {
+        if (down) return yield* Effect.die(new Error("Codex cannot start"));
         const stdout = yield* Queue.unbounded<Uint8Array, Cause.Done>();
         const exited = yield* Deferred.make<void>();
         const send = (frame: unknown) =>
@@ -241,21 +253,16 @@ const makeFakeCodex = (options: { readonly silentOn?: string } = {}) =>
               yield* Deferred.succeed(silenced, undefined);
               return;
             }
-            const result =
-              frame.method === "initialize"
-                ? codexInitialize
-                : frame.method === "thread/realtime/listVoices"
-                  ? codexVoices
-                  : frame.method === "thread/start"
-                    ? { thread: { id: "realtime-thread" } }
-                    : {};
-            yield* send({ id: frame.id, result });
-            if (frame.method === "thread/realtime/start") {
-              yield* send({
-                method: "thread/realtime/sdp",
-                params: { threadId: "realtime-thread", sdp: "answer-sdp" },
-              });
-            }
+            const result = recordedAnswers[frame.method];
+            yield* send(
+              result === undefined
+                ? {
+                    id: frame.id,
+                    error: { code: -32601, message: `not recorded: ${frame.method}` },
+                  }
+                : { id: frame.id, result },
+            );
+            if (frame.method === "thread/realtime/start") yield* send(codexCall.realtimeSdp);
           });
         const stop = Queue.end(stdout).pipe(Effect.andThen(Deferred.succeed(exited, undefined)));
         // As the platform's spawner does, the process ends with the scope that started it.
@@ -290,7 +297,15 @@ const makeFakeCodex = (options: { readonly silentOn?: string } = {}) =>
         });
       }),
     );
-    return { spawner, requests, silenced, killed: () => killed };
+    return {
+      spawner,
+      requests,
+      silenced,
+      killed: () => killed,
+      setDown: (next: boolean) => {
+        down = next;
+      },
+    };
   });
 
 /** A DotService whose Codex processes are the fake's. */
@@ -489,7 +504,7 @@ it.effect("starts a call's realtime session with the Dot's voice", () =>
     const started = yield* dot.startCall({ dotId: jeff.id, sdp: "offer-sdp" });
     yield* dot.stopCall({ sessionId: started.sessionId });
 
-    assert.strictEqual(started.sdp, "answer-sdp");
+    assert.strictEqual(started.sdp, codexCall.realtimeSdp.params.sdp);
     const realtimeStart = codex.requests.find(
       (request) => request.method === "thread/realtime/start",
     );
@@ -569,5 +584,29 @@ it.effect("clears a tier the Dot no longer sets from its thread when the model c
     const after = yield* optionsOf(jeff.threadId!);
     assert.strictEqual(after.model, "gpt-6-luna");
     assert.isFalse((after.options ?? []).some((option) => option.id === "serviceTier"));
+  }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
+);
+
+it.effect("renames a Dot while Codex cannot start, and checks only a changed voice", () =>
+  Effect.gen(function* () {
+    const codex = yield* makeFakeCodex();
+    const dot = yield* buildDotServiceOnFakeCodex(codex.spawner);
+    const jeff = yield* dot.create({ ...jeffSettings, voice: { voice: "maple" } });
+    codex.setDown(true);
+
+    const renamed = yield* dot.update({
+      ...jeffSettings,
+      name: "Jeff Prime",
+      dotId: jeff.id,
+      voice: jeff.voice,
+    });
+    const revoiced = yield* Effect.exit(
+      dot.update({ ...jeffSettings, dotId: jeff.id, voice: { voice: "juniper" } }),
+    );
+
+    assert.strictEqual(renamed.name, "Jeff Prime");
+    assert.isTrue(Exit.isFailure(revoiced));
+    const stored = (yield* firstList(dot)).find((candidate) => candidate.id === jeff.id);
+    assert.strictEqual(stored?.voice.voice, "maple");
   }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
 );

@@ -20,6 +20,7 @@ import {
   MessageId,
   type ModelSelection,
   ProjectId,
+  type ProviderInstanceId,
   type ServerProviderModel,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -145,12 +146,43 @@ function sameModelSelection(a: ModelSelection, b: ModelSelection): boolean {
   );
 }
 
+/** Where a Dot runs: a Codex instance, and the model its thread runs while the Dot sets none. */
+interface DotBase {
+  readonly instanceId: ProviderInstanceId;
+  readonly model: string;
+}
+
+const VOICE_SETTINGS: ReadonlyArray<keyof DotVoiceSettings> = [
+  "voice",
+  "model",
+  "reasoningEffort",
+  "serviceTier",
+];
+
+/** The settings an update must check: those that changed, and effort and tier under a new model. */
+function changedVoiceSettings(
+  stored: DotVoiceSettings,
+  next: DotVoiceSettings,
+): ReadonlySet<keyof DotVoiceSettings> {
+  const changed = new Set(VOICE_SETTINGS.filter((key) => stored[key] !== next[key]));
+  if (changed.has("model")) {
+    changed.add("reasoningEffort");
+    changed.add("serviceTier");
+  }
+  return changed;
+}
+
 /**
- * The Dot's own model, effort and service tier over the defaults, each only when it has one. Built
- * from the defaults, never from the thread's selection, so an option the Dot stopped setting goes.
+ * What a Dot's thread runs with: its base, the Dot's defaults (low effort), and the Dot's own
+ * model, effort and service tier over them. Built from those alone, never from the thread's
+ * options, so an option the Dot stopped setting goes.
  */
-function withDotVoice(selection: ModelSelection, voice: DotVoiceSettings): ModelSelection {
-  let next = voice.model === undefined ? selection : { ...selection, model: voice.model };
+function dotSelection(base: DotBase, voice: DotVoiceSettings): ModelSelection {
+  let next: ModelSelection = {
+    instanceId: base.instanceId,
+    model: voice.model ?? base.model,
+    options: [{ id: "reasoningEffort", value: "low" }],
+  };
   if (voice.reasoningEffort !== undefined) {
     next = withOption(next, "reasoningEffort", voice.reasoningEffort);
   }
@@ -250,30 +282,44 @@ const make = Effect.gen(function* () {
     return instances[0]!;
   });
 
-  /** The Codex instance the Dots run on, its models, and what a Dot runs with when it sets nothing. */
-  const dotDefaults = Effect.gen(function* () {
+  /** The owner's latest Codex instance and its fastest model: where a new Dot's thread starts. */
+  const newDotBase = Effect.gen(function* () {
     const instances = yield* codexInstances;
     if (instances.length === 0) return yield* new DotError({ reason: "codex-unavailable" });
     const instance = yield* latestCodexInstance(instances);
-    const snapshot = yield* instance.snapshot.getSnapshot;
-    const model = pickDotModel(snapshot.models);
+    const model = pickDotModel((yield* instance.snapshot.getSnapshot).models);
     if (model === undefined) return yield* new DotError({ reason: "codex-unavailable" });
-    const selection = {
-      instanceId: instance.instanceId,
-      model: model.slug,
-      options: [{ id: "reasoningEffort", value: "low" }],
-    } satisfies ModelSelection;
-    return { instance, models: snapshot.models, selection };
+    return { instanceId: instance.instanceId, model: model.slug } satisfies DotBase;
   });
 
-  /** What a Dot's thread runs with: the Dot's own settings over the defaults. */
-  const dotSelectionOf = (voice: DotVoiceSettings) =>
-    dotDefaults.pipe(Effect.map((defaults) => withDotVoice(defaults.selection, voice)));
+  /**
+   * Where a Dot runs: its thread's own instance and model while the thread can be read, else where
+   * a new Dot starts, as `ensure` would make its thread there.
+   */
+  const dotBase = Effect.fn("DotService.dotBase")(function* (dot: Dot) {
+    const records =
+      dot.threadId === null
+        ? Option.none()
+        : yield* threads.getThreadRecords(dot.threadId, []).pipe(Effect.option);
+    if (Option.isNone(records)) return yield* newDotBase;
+    const { instanceId, model } = records.value.thread.modelSelection;
+    return { instanceId, model } satisfies DotBase;
+  });
+
+  const enabledCodex = Effect.fn("DotService.enabledCodex")(function* (
+    instanceId: ProviderInstanceId,
+  ) {
+    const instance = yield* providers.getInstance(instanceId);
+    const launch = instance?.enabled === true ? instance.codexAppServerLaunch : undefined;
+    if (instance === undefined || launch === undefined) {
+      return yield* new DotError({ reason: "codex-unavailable" });
+    }
+    return { instance, launch };
+  });
 
   /** The voices Codex lists for realtime v3 on that instance. */
-  const listVoices = Effect.fn("DotService.listVoices")(function* (instance: ProviderInstance) {
-    const launch = instance.codexAppServerLaunch;
-    if (launch === undefined) return yield* new DotError({ reason: "codex-unavailable" });
+  const listVoices = Effect.fn("DotService.listVoices")(function* (instanceId: ProviderInstanceId) {
+    const { launch } = yield* enabledCodex(instanceId);
     const listed = yield* withCodexAppServerClient({ ...launch, cwd: config.baseDir }).pipe(
       Effect.flatMap(({ client }) => client.raw.request("thread/realtime/listVoices", {})),
       Effect.flatMap(decodeListedVoices),
@@ -287,29 +333,41 @@ const make = Effect.gen(function* () {
     return listed.voices.v3 ?? [];
   });
 
-  /** Refuses a model, effort, tier or voice Codex does not offer, where the settings enter. */
-  const checkVoice = Effect.fn("DotService.checkVoice")(function* (voice: DotVoiceSettings) {
-    const defaults = yield* dotDefaults;
-    const slug = voice.model ?? defaults.selection.model;
-    const model = defaults.models.find((candidate) => candidate.slug === slug);
-    if (model === undefined) return yield* new DotError({ reason: "unknown-model", value: slug });
-    const offers = (id: string, value: string | undefined) =>
-      value === undefined ||
-      (model.capabilities?.optionDescriptors ?? []).some(
-        (descriptor) =>
-          descriptor.id === id &&
-          descriptor.type === "select" &&
-          descriptor.options.some((option) => option.id === value),
+  /**
+   * Refuses each named setting Codex does not offer on the Dot's instance, where the settings
+   * enter. Only the named ones are asked for, so an unchanged setting never needs Codex.
+   */
+  const checkVoice = Effect.fn("DotService.checkVoice")(function* (
+    base: DotBase,
+    voice: DotVoiceSettings,
+    fields: ReadonlySet<keyof DotVoiceSettings>,
+  ) {
+    if (fields.has("model") || fields.has("reasoningEffort") || fields.has("serviceTier")) {
+      const { instance } = yield* enabledCodex(base.instanceId);
+      const slug = voice.model ?? base.model;
+      const model = (yield* instance.snapshot.getSnapshot).models.find(
+        (candidate) => candidate.slug === slug,
       );
-    if (!offers("reasoningEffort", voice.reasoningEffort)) {
-      return yield* new DotError({ reason: "unknown-effort", value: voice.reasoningEffort });
-    }
-    if (!offers("serviceTier", voice.serviceTier)) {
-      return yield* new DotError({ reason: "unknown-service-tier", value: voice.serviceTier });
+      if (model === undefined) return yield* new DotError({ reason: "unknown-model", value: slug });
+      const offers = (id: string, value: string | undefined) =>
+        value === undefined ||
+        (model.capabilities?.optionDescriptors ?? []).some(
+          (descriptor) =>
+            descriptor.id === id &&
+            descriptor.type === "select" &&
+            descriptor.options.some((option) => option.id === value),
+        );
+      if (fields.has("reasoningEffort") && !offers("reasoningEffort", voice.reasoningEffort)) {
+        return yield* new DotError({ reason: "unknown-effort", value: voice.reasoningEffort });
+      }
+      if (fields.has("serviceTier") && !offers("serviceTier", voice.serviceTier)) {
+        return yield* new DotError({ reason: "unknown-service-tier", value: voice.serviceTier });
+      }
     }
     if (
+      fields.has("voice") &&
       voice.voice !== undefined &&
-      !(yield* listVoices(defaults.instance)).includes(voice.voice)
+      !(yield* listVoices(base.instanceId)).includes(voice.voice)
     ) {
       return yield* new DotError({ reason: "unknown-voice", value: voice.voice });
     }
@@ -354,7 +412,7 @@ const make = Effect.gen(function* () {
     dot: Dot,
     projectId: ProjectId,
   ) {
-    const modelSelection = yield* dotSelectionOf(dot.voice);
+    const modelSelection = dotSelection(yield* newDotBase, dot.voice);
     const id = yield* random.uuidV4();
     const launched = yield* launcher.launch({
       commandId: CommandId.make(`dot-thread:${id}`),
@@ -481,15 +539,16 @@ const make = Effect.gen(function* () {
   const ensure = (input: DotIdInput) =>
     ensureDot(input.dotId).pipe(Effect.mapError(setupFailed), Effect.withSpan("DotService.ensure"));
 
-  // Read-only: a new Dot gets the defaults, a Dot its own settings over them; no thread is made.
+  // Read-only: a new Dot gets where new Dots start, a Dot its own settings over its base; no
+  // thread is made.
   const voiceOptions = Effect.fn("DotService.voiceOptions")(function* (
     input: DotVoiceOptionsInput,
   ) {
-    const defaults = yield* dotDefaults;
-    const voice = input.dotId === null ? {} : (yield* findDot(input.dotId)).voice;
+    const dot = input.dotId === null ? null : yield* findDot(input.dotId);
+    const base = dot === null ? yield* newDotBase : yield* dotBase(dot);
     return {
-      voices: yield* listVoices(defaults.instance),
-      modelSelection: withDotVoice(defaults.selection, voice),
+      voices: yield* listVoices(base.instanceId),
+      modelSelection: dotSelection(base, dot?.voice ?? {}),
     } satisfies DotVoiceOptions;
   }, Effect.mapError(setupFailed));
 
@@ -497,7 +556,7 @@ const make = Effect.gen(function* () {
   // so a failure there is healed by the next `ensure`, never repeated as an orphan.
   const create = Effect.fn("DotService.create")(function* (input: DotCreateInput) {
     yield* checkLook(input);
-    yield* checkVoice(input.voice);
+    yield* checkVoice(yield* newDotBase, input.voice, new Set(VOICE_SETTINGS));
     const id = DotId.make(yield* random.uuidV4());
     yield* withStore((list) =>
       save([
@@ -516,10 +575,13 @@ const make = Effect.gen(function* () {
   }, Effect.mapError(setupFailed));
 
   // The record is saved first; AGENTS.md and the live thread's model selection then follow from
-  // it, compared with what the thread has now, so a retry or the next update reconciles.
+  // it, compared with what the thread has now, so a retry or the next update reconciles. Only the
+  // voice settings that change are checked, so a rename never needs Codex.
   const update = Effect.fn("DotService.update")(function* (input: DotUpdateInput) {
     yield* checkLook(input);
-    yield* checkVoice(input.voice);
+    const stored = yield* findDot(input.dotId);
+    const changed = changedVoiceSettings(stored.voice, input.voice);
+    if (changed.size > 0) yield* checkVoice(yield* dotBase(stored), input.voice, changed);
     const { dotId, ...settings } = input;
     yield* withStore((list) =>
       Effect.gen(function* () {
@@ -535,7 +597,9 @@ const make = Effect.gen(function* () {
         const { threadId } = yield* ensureDotLocked(dotId);
         const dot = yield* findDot(dotId);
         const { thread } = yield* threads.getThreadRecords(threadId, []);
-        const modelSelection = yield* dotSelectionOf(dot.voice);
+        // The thread keeps its own instance, and its model while the Dot sets none.
+        const { instanceId, model } = thread.modelSelection;
+        const modelSelection = dotSelection({ instanceId, model }, dot.voice);
         if (!sameModelSelection(modelSelection, thread.modelSelection)) {
           yield* threads.dispatch({
             type: "thread.model-selection.set",
