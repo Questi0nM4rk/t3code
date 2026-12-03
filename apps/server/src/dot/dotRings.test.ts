@@ -1,25 +1,29 @@
 import { describe, expect, it } from "@effect/vitest";
-import { ThreadId } from "@t3tools/contracts";
+import { DotId, ThreadId } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 
-import { makeDotRingQueue, pickUpRequest, runRingReports } from "./dotRings.ts";
+import { type DotRingQueue, makeDotRingQueue, pickUpRequest, runRingReports } from "./dotRings.ts";
 
 const build = ThreadId.make("thread-build");
 const docs = ThreadId.make("thread-docs");
 const dot = ThreadId.make("thread-dot");
+const jeff = ThreadId.make("thread-jeff");
+const dotX = DotId.make("dot-x");
+const dotY = DotId.make("dot-y");
 
 const queue = Effect.sync(() => {
   let next = 0;
   return Effect.sync(() => `ring-${next++}`);
 }).pipe(Effect.flatMap(makeDotRingQueue));
 
-const ring = (threadId: ThreadId, title: string, message: string) => ({
+const ring = (threadId: ThreadId, title: string, message: string, dotId: DotId = dotX) => ({
+  dotId,
   threadId,
   title,
   message,
-  dotThreadIds: [dot],
+  dotThreadIds: [dot, jeff],
 });
 
 describe("makeDotRingQueue", () => {
@@ -31,18 +35,33 @@ describe("makeDotRingQueue", () => {
       yield* rings.call(ring(build, "Build", "Deployed."));
 
       expect(yield* rings.waiting).toEqual([
-        { id: "ring-1", threadId: docs, title: "Docs", message: "Ready." },
-        { id: "ring-2", threadId: build, title: "Build", message: "Deployed." },
+        { id: "ring-1", dotId: dotX, threadId: docs, title: "Docs", message: "Ready." },
+        { id: "ring-2", dotId: dotX, threadId: build, title: "Build", message: "Deployed." },
       ]);
     }),
   );
 
-  it.effect("refuses a call from the Dot's own thread", () =>
+  it.effect("keeps a thread's rings to two Dots apart, each the newest for its Dot", () =>
     Effect.gen(function* () {
       const rings = yield* queue;
-      const refused = yield* rings.call(ring(dot, "Dot", "Hello.")).pipe(Effect.flip);
+      yield* rings.call(ring(build, "Build", "Tests pass.", dotX));
+      yield* rings.call(ring(build, "Build", "Merge?", dotY));
+      yield* rings.call(ring(build, "Build", "Deployed.", dotX));
 
-      expect(refused.reason).toBe("dot-rings-itself");
+      expect((yield* rings.waiting).map((waiting) => [waiting.dotId, waiting.message])).toEqual([
+        [dotY, "Merge?"],
+        [dotX, "Deployed."],
+      ]);
+    }),
+  );
+
+  it.effect("refuses a call from any Dot's own thread", () =>
+    Effect.gen(function* () {
+      const rings = yield* queue;
+      const fromDot = yield* rings.call(ring(dot, "Dot", "Hello.", dotY)).pipe(Effect.flip);
+      const fromJeff = yield* rings.call(ring(jeff, "Jeff", "Hello.", dotX)).pipe(Effect.flip);
+
+      expect([fromDot.reason, fromJeff.reason]).toEqual(["dot-rings-itself", "dot-rings-itself"]);
       expect(yield* rings.waiting).toEqual([]);
     }),
   );
@@ -50,7 +69,7 @@ describe("makeDotRingQueue", () => {
   it.effect("in a live call, a call is queued and answered in-call", () =>
     Effect.gen(function* () {
       const rings = yield* queue;
-      const end = yield* rings.beginCall;
+      const end = yield* rings.beginCall(dotX);
       const inCall = yield* rings.call(ring(docs, "Docs", "Tests pass."));
       yield* end;
       const afterCall = yield* rings.call(ring(build, "Build", "Deployed."));
@@ -59,6 +78,21 @@ describe("makeDotRingQueue", () => {
       expect(afterCall).toBe("ringing");
       // A ring the call never reported as spoken is still queued after it.
       expect((yield* rings.waiting).map((waiting) => waiting.title)).toEqual(["Docs", "Build"]);
+    }),
+  );
+
+  it.effect("answers in-call only for the Dot in the call", () =>
+    Effect.gen(function* () {
+      const rings = yield* queue;
+      const end = yield* rings.beginCall(dotY);
+      const toX = yield* rings.call(ring(docs, "Docs", "Ready.", dotX));
+      const toY = yield* rings.call(ring(build, "Build", "Deployed.", dotY));
+      const listed = [yield* rings.inCall(dotX), yield* rings.inCall(dotY)];
+      yield* end;
+
+      expect([toX, toY]).toEqual(["ringing", "in-call"]);
+      expect(listed).toEqual([false, true]);
+      expect(yield* rings.inCall(dotY)).toBe(false);
     }),
   );
 
@@ -75,6 +109,18 @@ describe("makeDotRingQueue", () => {
       expect((yield* rings.waiting).map((waiting) => waiting.message)).toEqual(["Deployed."]);
     }),
   );
+
+  it.effect("drops a deleted Dot's rings and keeps the others", () =>
+    Effect.gen(function* () {
+      const rings = yield* queue;
+      yield* rings.call(ring(build, "Build", "Tests pass.", dotX));
+      yield* rings.call(ring(docs, "Docs", "Ready.", dotY));
+
+      yield* rings.drop(dotX);
+
+      expect((yield* rings.waiting).map((waiting) => waiting.title)).toEqual(["Docs"]);
+    }),
+  );
 });
 
 describe("pickUpRequest", () => {
@@ -82,8 +128,14 @@ describe("pickUpRequest", () => {
     expect(
       pickUpRequest(
         [
-          { id: "ring-0", threadId: build, title: "Build", message: "Tests pass; merge?" },
-          { id: "ring-1", threadId: docs, title: "Docs", message: "Need a name." },
+          {
+            id: "ring-0",
+            dotId: dotX,
+            threadId: build,
+            title: "Build",
+            message: "Tests pass; merge?",
+          },
+          { id: "ring-1", dotId: dotX, threadId: docs, title: "Docs", message: "Need a name." },
         ],
         false,
       ),
@@ -99,42 +151,46 @@ describe("pickUpRequest", () => {
 });
 
 describe("runRingReports", () => {
-  /** Runs the loop with steps that record each report; the first report waits for `gate.ask`. */
-  const harness = Effect.gen(function* () {
-    const rings = yield* queue;
-    const asked: Array<{
-      readonly round: number;
-      readonly pickUp: boolean;
-      readonly lines: string;
-    }> = [];
-    const told: Array<string> = [];
-    const gate = { ask: yield* Deferred.make<void>(), spoken: true };
-    const loop = yield* runRingReports(rings, {
-      ask: (batch, { round, pickUp }) =>
-        Effect.gen(function* () {
-          asked.push({ round, pickUp, lines: batch.map((waiting) => waiting.title).join(",") });
-          if (round === 1) yield* Deferred.await(gate.ask);
-          return `answer ${round}`;
-        }),
-      tell: (answer) =>
-        Effect.sync(() => {
-          told.push(answer);
-          return gate.spoken;
-        }),
-    }).pipe(Effect.forkChild);
-    yield* Effect.yieldNow;
-    const finish = Effect.gen(function* () {
-      yield* Deferred.succeed(gate.ask, undefined);
+  /**
+   * Runs the loop of a call with `dotId` (X unless named) with steps that record each report; the
+   * first report waits for `gate.ask`.
+   */
+  const harness = (dotId: DotId = dotX, existing?: DotRingQueue) =>
+    Effect.gen(function* () {
+      const rings = existing ?? (yield* queue);
+      const asked: Array<{
+        readonly round: number;
+        readonly pickUp: boolean;
+        readonly lines: string;
+      }> = [];
+      const told: Array<string> = [];
+      const gate = { ask: yield* Deferred.make<void>(), spoken: true };
+      const loop = yield* runRingReports(rings, dotId, {
+        ask: (batch, { round, pickUp }) =>
+          Effect.gen(function* () {
+            asked.push({ round, pickUp, lines: batch.map((waiting) => waiting.title).join(",") });
+            if (round === 1) yield* Deferred.await(gate.ask);
+            return `answer ${round}`;
+          }),
+        tell: (answer) =>
+          Effect.sync(() => {
+            told.push(answer);
+            return gate.spoken;
+          }),
+      }).pipe(Effect.forkChild);
       yield* Effect.yieldNow;
-      yield* Effect.yieldNow;
-      yield* Fiber.interrupt(loop);
+      const finish = Effect.gen(function* () {
+        yield* Deferred.succeed(gate.ask, undefined);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        yield* Fiber.interrupt(loop);
+      });
+      return { rings, asked, told, gate, finish };
     });
-    return { rings, asked, told, gate, finish };
-  });
 
   it.effect("reports two rings close together one after the other, each once", () =>
     Effect.gen(function* () {
-      const { rings, asked, told, finish } = yield* harness;
+      const { rings, asked, told, finish } = yield* harness();
       yield* rings.call(ring(build, "Build", "Tests pass."));
       yield* Effect.yieldNow;
       yield* rings.call(ring(docs, "Docs", "Ready."));
@@ -151,9 +207,33 @@ describe("runRingReports", () => {
     }),
   );
 
+  it.effect("a pick-up of X reports only X's rings and leaves Y's waiting", () =>
+    Effect.gen(function* () {
+      const rings = yield* queue;
+      yield* rings.call(ring(build, "Build", "Tests pass.", dotY));
+      yield* rings.call(ring(docs, "Docs", "Ready.", dotX));
+      const { asked, told, finish } = yield* harness(dotX, rings);
+      yield* Effect.yieldNow;
+      // In the call, a new ring to Y is not reported; one to X is.
+      yield* rings.call(ring(ThreadId.make("thread-mail"), "Mail", "Sent.", dotY));
+      yield* rings.call(ring(ThreadId.make("thread-ci"), "CI", "Green.", dotX));
+      yield* finish;
+
+      expect(asked.map(({ round, pickUp, lines }) => [round, pickUp, lines])).toEqual([
+        [1, true, "Docs"],
+        [2, false, "CI"],
+      ]);
+      expect(told).toEqual(["answer 1", "answer 2"]);
+      expect((yield* rings.waiting).map((waiting) => [waiting.dotId, waiting.title])).toEqual([
+        [dotY, "Build"],
+        [dotY, "Mail"],
+      ]);
+    }),
+  );
+
   it.effect("does not tell the voice of a ring a newer call replaced while the report ran", () =>
     Effect.gen(function* () {
-      const { rings, asked, told, finish } = yield* harness;
+      const { rings, asked, told, finish } = yield* harness();
       yield* rings.call(ring(build, "Build", "Tests pass."));
       yield* Effect.yieldNow;
       yield* rings.call(ring(build, "Build", "Deployed."));
@@ -167,7 +247,7 @@ describe("runRingReports", () => {
 
   it.effect("keeps a reported ring queued when the voice did not say it, and reports it once", () =>
     Effect.gen(function* () {
-      const { rings, asked, gate, finish } = yield* harness;
+      const { rings, asked, gate, finish } = yield* harness();
       gate.spoken = false;
       yield* rings.call(ring(build, "Build", "Tests pass."));
       yield* Effect.yieldNow;

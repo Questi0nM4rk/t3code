@@ -209,12 +209,23 @@ export class DotService extends Context.Service<
     readonly startCall: (input: DotCallStartInput) => Effect.Effect<DotCallStartResult, DotError>;
     readonly stopCall: (input: DotCallSessionInput) => Effect.Effect<void>;
     readonly callEvents: (input: DotCallSessionInput) => Stream.Stream<DotCallEvent, DotError>;
-    /** A thread calls the owner through the Dot: a ring, or a line to the voice in a live call. */
+    /** Every Dot as an agent picks one: the first line of its personality, and its live call. */
+    readonly listForAgent: Effect.Effect<
+      ReadonlyArray<{
+        readonly id: DotId;
+        readonly name: string;
+        readonly personality: string;
+        readonly inCall: boolean;
+      }>,
+      DotError
+    >;
+    /** A thread calls the owner through a Dot: a ring, or a line to the voice in a live call. */
     readonly ring: (input: {
+      readonly dotId: DotId;
       readonly threadId: ThreadId;
       readonly message: string;
     }) => Effect.Effect<"ringing" | "in-call", DotError>;
-    /** The rings that wait, as the whole list on every change. */
+    /** The rings that wait for every Dot, as the whole list on every change. */
     readonly rings: Stream.Stream<ReadonlyArray<DotRing>, DotError>;
     /**
      * Every Dot's folder, deleted Dots included, for the server config, so clients hide Dot
@@ -630,6 +641,7 @@ const make = Effect.gen(function* () {
               return found;
             }),
           );
+          yield* ringQueue.drop(dot.id);
           // A thread that is gone or cannot be read leaves nothing to archive.
           const records =
             dot.threadId === null
@@ -687,11 +699,27 @@ const make = Effect.gen(function* () {
   const titleOf = (threadId: ThreadId) =>
     threads.getThreadTitles([threadId]).pipe(Effect.map((titles) => titles[threadId] ?? threadId));
 
+  const listForAgent = Effect.gen(function* () {
+    const known = yield* current.pipe(Effect.mapError(setupFailed));
+    return yield* Effect.forEach(known, (dot) =>
+      ringQueue.inCall(dot.id).pipe(
+        Effect.map((inCall) => ({
+          id: dot.id,
+          name: dot.name,
+          personality: dot.personality.split("\n", 1)[0]!.trim(),
+          inCall,
+        })),
+      ),
+    );
+  });
+
   const ring = Effect.fn("DotService.ring")(function* (input: {
+    readonly dotId: DotId;
     readonly threadId: ThreadId;
     readonly message: string;
   }) {
     const known = yield* current.pipe(Effect.mapError(setupFailed));
+    yield* find(known, input.dotId);
     const dotThreadIds = known.flatMap((dot) => (dot.threadId === null ? [] : [dot.threadId]));
     const title = yield* titleOf(input.threadId).pipe(Effect.mapError(setupFailed));
     return yield* ringQueue.call({ ...input, title, dotThreadIds });
@@ -934,12 +962,13 @@ const make = Effect.gen(function* () {
         Effect.ignore,
         Effect.forkIn(scope),
       );
-      // One report at a time: the Dot reports the rings in its thread (after any run it has going),
-      // and its answer reaches the voice as developer context that asks for it at once, which the
-      // voice spoke more faithfully than speakable text. The rings clear only when the voice said it.
-      const end = yield* ringQueue.beginCall;
+      // One report at a time: the Dot reports its own rings in its thread (after any run it has
+      // going), and its answer reaches the voice as developer context that asks for it at once,
+      // which the voice spoke more faithfully than speakable text. The rings clear only when the
+      // voice said it.
+      const end = yield* ringQueue.beginCall(dot.id);
       yield* Scope.addFinalizer(scope, end);
-      yield* runRingReports(ringQueue, {
+      yield* runRingReports(ringQueue, dot.id, {
         ask: (batch, { round, pickUp }) => {
           const report = { text: pickUpRequest(batch, !pickUp), effort: "low" as const };
           return trackRelay(
@@ -1014,6 +1043,7 @@ const make = Effect.gen(function* () {
     startCall,
     stopCall,
     callEvents,
+    listForAgent,
     ring,
     rings,
     workspaceRoots,

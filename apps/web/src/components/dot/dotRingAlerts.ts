@@ -1,4 +1,4 @@
-import type { DotRing, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { DotId, DotRing, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { AnyRouter } from "@tanstack/react-router";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type { AtomRegistry } from "effect/reactivity";
@@ -11,7 +11,7 @@ import { dotList, dotRings } from "../../state/dot";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { hasDesktopNotifications, threadNotificationTag } from "../../threadNotifications";
 import { toastManager } from "../ui/toast";
-import { pickDot, pickUpDotCall, useDotCallStore } from "./dotCall";
+import { pickUpDotCall, useDotCallStore } from "./dotCall";
 import { DotRingToastHero } from "./DotRingToastHero";
 
 /** Long enough to reach the window from another app; the orb keeps ringing after it closes. */
@@ -41,6 +41,8 @@ export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: 
   // Kept apart: a toast times out after 30 s while its OS notification stays until closed.
   const toasts = new Map<string, ReturnType<typeof toastManager.add>>();
   const notifications = new Map<string, Notification>();
+  // The Dot each alerted ring rang.
+  const ringDots = new Map<string, DotId>();
 
   const withdraw = (ringId: string) => {
     const toastId = toasts.get(ringId);
@@ -48,13 +50,14 @@ export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: 
     toasts.delete(ringId);
     notifications.get(ringId)?.close();
     notifications.delete(ringId);
+    ringDots.delete(ringId);
   };
-  const withdrawAll = () => {
-    for (const ringId of new Set([...toasts.keys(), ...notifications.keys()])) withdraw(ringId);
-  };
-  // A call answers every ring at once, so their alerts go when it starts.
+  // A call with a Dot answers every ring of that Dot at once, so their alerts go once the call
+  // knows its Dot.
   const stopCallWatch = useDotCallStore.subscribe((state, previous) => {
-    if (previous.phase === "idle" && state.phase !== "idle") withdrawAll();
+    if (state.phase === "idle" || state.dotId === null) return;
+    if (previous.phase !== "idle" && previous.dotId === state.dotId) return;
+    for (const [ringId, dotId] of ringDots) if (dotId === state.dotId) withdraw(ringId);
   });
 
   const announce = (environmentId: EnvironmentId, ring: DotRing) => {
@@ -65,13 +68,16 @@ export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: 
       });
     const pickUp = () => {
       withdraw(ring.id);
-      if (useDotCallStore.getState().phase === "idle") pickUpDotCall(environmentId, openThread);
+      if (useDotCallStore.getState().phase === "idle") {
+        pickUpDotCall(environmentId, ring.dotId, openThread);
+      }
     };
-    // The Dot a pick-up calls, from the list the app already holds; an alert never waits for it.
-    const dot = pickDot(
-      AsyncResult.getOrElse(registry.get(dotList({ environmentId, input: {} })), () => []),
-      null,
-    );
+    // The ringing Dot, from the list the app already holds; an alert never waits for it.
+    const dot = AsyncResult.getOrElse(
+      registry.get(dotList({ environmentId, input: {} })),
+      () => [],
+    ).find((candidate) => candidate.id === ring.dotId);
+    ringDots.set(ring.id, ring.dotId);
     const title =
       dot === undefined
         ? m(msg("The Dot is calling"))

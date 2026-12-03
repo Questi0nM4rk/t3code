@@ -137,10 +137,12 @@ export const DotCallEvent = Schema.Union([
 ]);
 export type DotCallEvent = typeof DotCallEvent.Type;
 
-/** A thread asks for the owner through the Dot. One per thread: the newest replaces the older. */
+/** A thread asks for the owner through a Dot. One per thread and Dot: the newest replaces the older. */
 export const DotRing = Schema.Struct({
   /** New for every ring, so a client announces each one once. */
   id: Schema.String,
+  /** The Dot the thread rang, whose pick-up reports this ring. */
+  dotId: DotId,
   threadId: ThreadId,
   title: Schema.String,
   /** The thread's own words from `t3_dot_call`. */

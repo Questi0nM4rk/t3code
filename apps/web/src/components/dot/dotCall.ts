@@ -437,18 +437,19 @@ export function callDot(dotId: DotId, environmentId: EnvironmentId) {
 }
 
 /**
- * Answers the waiting rings while no call runs: calls the first Dot and opens its thread. The
- * server hears the rings at the call's start and has the Dot report them.
+ * Answers a Dot's waiting rings while no call runs: calls the Dot that owns them and opens its
+ * thread. The server hears that Dot's rings at the call's start and has the Dot report them.
  */
 export function pickUpDotCall(
   environmentId: EnvironmentId | null,
+  dotId: DotId,
   openThread: (threadId: ThreadId) => void,
 ) {
   if (environmentId === null) {
     reportNoEnvironment();
     return;
   }
-  void startDotCall(environmentId, null, openThread);
+  void startDotCall(environmentId, dotId, openThread);
 }
 
 /** Holding right Shift talks while the microphone is muted. */
