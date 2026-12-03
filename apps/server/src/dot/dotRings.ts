@@ -88,8 +88,11 @@ export interface RingReportSteps {
     batch: ReadonlyArray<DotRing>,
     report: { readonly round: number; readonly pickUp: boolean },
   ) => Effect.Effect<string | null>;
-  /** Hands the answer to the voice; true when the voice spoke it. */
-  readonly tell: (answer: string, report: { readonly pickUp: boolean }) => Effect.Effect<boolean>;
+  /** Hands the answer about `rings` to the voice; true when the voice spoke it. */
+  readonly tell: (
+    answer: string,
+    report: { readonly pickUp: boolean; readonly rings: ReadonlyArray<DotRing> },
+  ) => Effect.Effect<boolean>;
 }
 
 /**
@@ -124,7 +127,7 @@ export const runRingReports = Effect.fn("runRingReports")(function* (
       }
       const rings = (yield* own).filter((ring) => batch.some((told) => told.id === ring.id));
       if (rings.length === 0) return;
-      if (yield* steps.tell(answer, { pickUp: first })) yield* queue.delivered(rings);
+      if (yield* steps.tell(answer, { pickUp: first, rings })) yield* queue.delivered(rings);
     }),
   );
 });

@@ -6,6 +6,7 @@ import {
   type DotCallSessionInput,
   type DotCallStartInput,
   type DotCallStartResult,
+  type DotCallTransfer,
   type DotCreateInput,
   type DotEnsureResult,
   DotError,
@@ -70,6 +71,17 @@ import {
   voiceInstructions,
 } from "./dotRelay.ts";
 import { makeDotRingQueue, pickUpRequest, runRingReports } from "./dotRings.ts";
+import {
+  DOT_HANG_UP_TOOL,
+  DOT_LIST_DOTS_TOOL,
+  DOT_TRANSFER_TOOL,
+  DOT_WHO_CALLED_TOOL,
+  handoverLine,
+  listDotsText,
+  pickTransfer,
+  voiceToolLines,
+  whoCalledText,
+} from "./dotVoiceTools.ts";
 
 const RELAY_RUN_TIMEOUT_MS = 15 * 60_000;
 const REALTIME_STOP_TIMEOUT = "3 seconds";
@@ -82,6 +94,8 @@ const CODEX_ANSWER_TIMEOUT = "15 seconds";
 const PICK_UP_REPORT_DELAY = "4 seconds";
 /** A report the voice has not said by then was not heard, and its rings keep ringing. */
 const PICK_UP_SPOKEN_TIMEOUT = "20 seconds";
+/** A hang-up or transfer the voice has not said by then ends the call anyway. */
+const LAST_LINE_TIMEOUT = "15 seconds";
 
 const isDotError = Schema.is(DotError);
 
@@ -784,16 +798,24 @@ const make = Effect.gen(function* () {
     const events = yield* Queue.unbounded<DotCallEvent, Cause.Done>();
     const emit = (event: DotCallEvent) => Queue.offer(events, event).pipe(Effect.asVoid);
     let closedReason: string | null = null;
+    let closedTransfer: DotCallTransfer | undefined;
     // However the call ends, the client hears `closed` last and then the stream ends.
     yield* Scope.addFinalizer(scope, Queue.end(events));
     yield* Scope.addFinalizer(
       scope,
-      Effect.suspend(() => emit({ type: "closed", reason: closedReason })),
+      Effect.suspend(() =>
+        emit({
+          type: "closed",
+          reason: closedReason,
+          ...(closedTransfer === undefined ? {} : { transfer: closedTransfer }),
+        }),
+      ),
     );
     // A handler runs inside the call's own scope, so it ends the call from outside it.
-    const endCall = (reason: string | null) =>
+    const endCall = (reason: string | null, transfer?: DotCallTransfer) =>
       Effect.sync(() => {
         closedReason ??= reason;
+        closedTransfer ??= transfer;
       }).pipe(Effect.andThen(Effect.forkDetach(calls.stop(sessionId))), Effect.asVoid);
     yield* Scope.addFinalizer(
       scope,
@@ -853,7 +875,13 @@ const make = Effect.gen(function* () {
           sandbox: "read-only",
           approvalPolicy: "never",
           developerInstructions: DOT_RELAY_INSTRUCTIONS,
-          dynamicTools: [DOT_RELAY_TOOL],
+          dynamicTools: [
+            DOT_RELAY_TOOL,
+            DOT_HANG_UP_TOOL,
+            DOT_LIST_DOTS_TOOL,
+            DOT_TRANSFER_TOOL,
+            DOT_WHO_CALLED_TOOL,
+          ],
         })
         .pipe(Effect.flatMap(decodeStartedThread));
       const realtimeThreadId = started.thread.id;
@@ -878,13 +906,79 @@ const make = Effect.gen(function* () {
         // here waits for a response only that loop can read: the call went silent for good.
         return say(lines.ack).pipe(Effect.forkIn(scope), Effect.asVoid);
       });
-      // Registered before the realtime session starts, the only source of tool calls.
+      // The helper's turns as they end: its answer then goes to the voice.
+      const helperTurnDone = yield* PubSub.unbounded<void>();
+      yield* client.handleServerNotification("turn/completed", (payload) =>
+        payload.threadId === realtimeThreadId
+          ? PubSub.publish(helperTurnDone, undefined).pipe(Effect.asVoid)
+          : Effect.void,
+      );
+      // The rings this call's voice reported, for `who_called`.
+      const reportedInCall: Array<DotRing> = [];
+      const toolLines = voiceToolLines(czech);
+      const answered = (text: string) =>
+        Effect.succeed({ success: true, contentItems: [{ type: "inputText" as const, text }] });
+      // Hang-up and transfer end the call once the voice said the helper's answer: the end of the
+      // helper's turn, then the voice's next line; or after LAST_LINE_TIMEOUT.
+      const endAfterLastLine = (reason: string, transfer?: DotCallTransfer) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const turns = yield* PubSub.subscribe(helperTurnDone);
+            yield* Stream.fromSubscription(turns).pipe(Stream.take(1), Stream.runDrain);
+            const heard = yield* PubSub.subscribe(voiceSaid);
+            yield* Stream.fromSubscription(heard).pipe(Stream.take(1), Stream.runDrain);
+          }),
+        ).pipe(
+          Effect.timeoutOption(LAST_LINE_TIMEOUT),
+          Effect.andThen(endCall(reason, transfer)),
+          Effect.forkIn(scope),
+        );
+      // Registered before the realtime session starts, the only source of tool calls. The voice
+      // tools are answered from T3's own state and never wait on Codex.
       yield* client.handleServerRequest("item/tool/call", (payload) => {
         if (payload.tool !== DOT_RELAY_TOOL.name) {
-          return Effect.succeed({
-            success: false,
-            contentItems: [{ type: "inputText" as const, text: `Unknown tool ${payload.tool}.` }],
-          });
+          return Effect.gen(function* () {
+            yield* Effect.logInfo(`Dot voice tool: ${payload.tool}`, {
+              sessionId,
+              tool: payload.tool,
+              arguments: payload.arguments,
+            });
+            switch (payload.tool) {
+              case DOT_HANG_UP_TOOL.name:
+                yield* endAfterLastLine("Hung up by the voice.");
+                return toolLines.bye;
+              case DOT_LIST_DOTS_TOOL.name:
+                return listDotsText(toolLines, yield* listForAgent, dot.id);
+              case DOT_TRANSFER_TOOL.name: {
+                const picked = pickTransfer(
+                  toolLines,
+                  payload.arguments,
+                  yield* current.pipe(Effect.mapError(setupFailed)),
+                  dot.id,
+                );
+                if (!picked.ok) return picked.text;
+                yield* Effect.logInfo(`Dot call transferred to ${picked.dot.name}`, {
+                  sessionId,
+                  to: picked.dot.id,
+                  handover: picked.handover,
+                });
+                yield* endAfterLastLine(`Transferred to ${picked.dot.name}.`, {
+                  dotId: picked.dot.id,
+                  handover: picked.handover,
+                });
+                return toolLines.transferring(picked.dot.name);
+              }
+              case DOT_WHO_CALLED_TOOL.name: {
+                const waiting = (yield* ringQueue.waiting).filter((ring) => ring.dotId === dot.id);
+                return whoCalledText(toolLines, waiting, reportedInCall);
+              }
+              default:
+                return `Unknown tool ${payload.tool}.`;
+            }
+          }).pipe(
+            Effect.catch((error) => Effect.succeed(error.message)),
+            Effect.flatMap(answered),
+          );
         }
         const parsed = parseRelayRequest(payload.arguments);
         if (!parsed.ok) {
@@ -941,19 +1035,20 @@ const make = Effect.gen(function* () {
         ...(dot.voice.voice === undefined ? {} : { voice: dot.voice.voice }),
       });
 
-      // Hands the voice the report and waits for it to say something that carries the report's
-      // words; a call whose voice stays silent (a dead microphone track, measured) keeps the rings.
-      const reportToVoice = (report: string, inCall: boolean) =>
+      // Hands the voice a developer line and waits for it to say something that carries the
+      // words of `content`; a call whose voice stays silent (a dead microphone track, measured)
+      // keeps the rings.
+      const tellVoice = (line: string, content: string) =>
         Effect.scoped(
           Effect.gen(function* () {
             const heard = yield* PubSub.subscribe(voiceSaid);
             yield* client.raw.request("thread/realtime/appendText", {
               threadId: realtimeThreadId,
-              text: pickUpReportLine(report, inCall),
+              text: line,
               role: "developer",
             });
             const spoken = yield* Stream.fromSubscription(heard).pipe(
-              Stream.filter((said) => soundsLike(said, report)),
+              Stream.filter((said) => soundsLike(said, content)),
               Stream.take(1),
               Stream.runDrain,
               Effect.timeoutOption(PICK_UP_SPOKEN_TIMEOUT),
@@ -961,10 +1056,26 @@ const make = Effect.gen(function* () {
             return Option.isSome(spoken);
           }),
         );
-      // The voice drops a line in the first seconds of a call, so no report goes before then.
+      // The voice drops a line in the first seconds of a call, so no report goes before then. A
+      // transferred call's handover goes first, before any report.
       const reportable = yield* Deferred.make<void>();
+      const { handover } = input;
       yield* Deferred.await(answer).pipe(
         Effect.andThen(Effect.sleep(PICK_UP_REPORT_DELAY)),
+        Effect.andThen(
+          handover === undefined
+            ? Effect.void
+            : tellVoice(handoverLine(handover), handover).pipe(
+                Effect.tap((spoken) =>
+                  spoken
+                    ? Effect.void
+                    : Effect.logWarning("The Dot's voice did not say the handover"),
+                ),
+                Effect.catch((error) =>
+                  Effect.logWarning("The handover did not reach the voice", { error }),
+                ),
+              ),
+        ),
         Effect.andThen(Deferred.succeed(reportable, undefined)),
         Effect.ignore,
         Effect.forkIn(scope),
@@ -1002,11 +1113,15 @@ const make = Effect.gen(function* () {
             ),
           );
         },
-        tell: (text, { pickUp }) =>
+        tell: (text, { pickUp, rings }) =>
           Deferred.await(reportable).pipe(
-            Effect.andThen(reportToVoice(text, !pickUp)),
+            Effect.andThen(tellVoice(pickUpReportLine(text, !pickUp), text)),
             Effect.tap((spoken) =>
-              spoken ? Effect.void : Effect.logWarning("The Dot's voice did not say the report"),
+              spoken
+                ? Effect.sync(() => {
+                    reportedInCall.push(...rings);
+                  })
+                : Effect.logWarning("The Dot's voice did not say the report"),
             ),
             Effect.catch((error) =>
               Effect.logWarning("The Dot's report did not reach the voice", { error }).pipe(

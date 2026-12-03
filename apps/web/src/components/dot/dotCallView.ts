@@ -1,4 +1,4 @@
-import type { DotCallEvent, DotCallRole } from "@t3tools/contracts";
+import type { DotCallEvent, DotCallRole, DotCallTransfer } from "@t3tools/contracts";
 
 export interface DotCaption {
   readonly role: DotCallRole;
@@ -12,6 +12,8 @@ export interface DotCallView {
   readonly working: ReadonlyArray<{ readonly callId: string; readonly text: string }>;
   readonly closed: boolean;
   readonly closedReason: string | null;
+  /** The Dot the voice transferred the call to; the client calls it at once. */
+  readonly transfer: DotCallTransfer | null;
 }
 
 const MAX_CAPTIONS = 4;
@@ -21,6 +23,7 @@ export const EMPTY_DOT_CALL_VIEW: DotCallView = {
   working: [],
   closed: false,
   closedReason: null,
+  transfer: null,
 };
 
 /** The voice can start answering before the user's words are final, so each role keeps its own open caption. */
@@ -65,6 +68,12 @@ export function reduceDotCallView(view: DotCallView, event: DotCallEvent): DotCa
     case "relay.done":
       return { ...view, working: view.working.filter((relay) => relay.callId !== event.callId) };
     case "closed":
-      return { ...view, working: [], closed: true, closedReason: event.reason };
+      return {
+        ...view,
+        working: [],
+        closed: true,
+        closedReason: event.reason,
+        transfer: event.transfer ?? null,
+      };
   }
 }

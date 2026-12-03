@@ -255,13 +255,14 @@ function loadDots(environmentId: EnvironmentId) {
 
 /**
  * `exact` calls only `wantedDotId`; otherwise `pickDot` chooses. `openThread` shows the Dot's
- * thread once it exists, before the call connects.
+ * thread once it exists, before the call connects. `handover` is set on a transferred call.
  */
 async function startDotCall(
   environmentId: EnvironmentId,
   wantedDotId: DotId | null,
   exact: boolean,
   openThread?: (threadId: ThreadId) => void,
+  handover?: string,
 ): Promise<void> {
   // Taken before the first await, so a hang-up during setup ends this attempt.
   const attempt = attempts.begin();
@@ -358,7 +359,14 @@ async function startDotCall(
   const started = await runAtomCommand(
     appAtomRegistry,
     dotCallStart,
-    { environmentId, input: { dotId, sdp: pc.localDescription!.sdp } },
+    {
+      environmentId,
+      input: {
+        dotId,
+        sdp: pc.localDescription!.sdp,
+        ...(handover === undefined ? {} : { handover }),
+      },
+    },
     { reportFailure: false },
   );
   if (!attempt.isCurrent()) {
@@ -376,13 +384,18 @@ async function startDotCall(
   }
   const { sessionId, sdp } = started.value;
   useDotCallStore.setState({ sessionId });
-  // The server ends every call with `closed`; a failed stream means the call is gone too.
+  // The server ends every call with `closed`; a failed stream means the call is gone too. A
+  // transferred call is followed at once by the call to the Dot it went to.
   call.unsubscribe = appAtomRegistry.subscribe(
     dotCallView({ environmentId, input: { sessionId } }),
     (result) => {
-      const ended =
-        result._tag === "Failure" || AsyncResult.getOrElse(result, () => null)?.closed === true;
-      if (ended && active === call) void hangUpDotCall();
+      const view = AsyncResult.getOrElse(result, () => null);
+      if (!(result._tag === "Failure" || view?.closed === true) || active !== call) return;
+      void hangUpDotCall();
+      const transfer = view?.transfer ?? null;
+      if (transfer !== null) {
+        void startDotCall(environmentId, transfer.dotId, true, undefined, transfer.handover);
+      }
     },
   );
   try {

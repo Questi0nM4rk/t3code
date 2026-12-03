@@ -234,6 +234,10 @@ const makeFakeCodex = (options: { readonly silentOn?: string } = {}) =>
     const silenced = yield* Deferred.make<void>();
     let killed = 0;
     let down = false;
+    // The live call's process, for the requests Codex sends T3 during a call.
+    let callSend: ((frame: unknown) => Effect.Effect<boolean>) | null = null;
+    const toolAnswers = new Map<number, Deferred.Deferred<unknown>>();
+    let nextToolId = 1000;
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
     const spawner = ChildProcessSpawner.make(() =>
@@ -246,8 +250,18 @@ const makeFakeCodex = (options: { readonly silentOn?: string } = {}) =>
         let pending = "";
         const answer = (line: string) =>
           Effect.gen(function* () {
-            const frame = JSON.parse(line) as { id?: number; method: string; params?: unknown };
+            const frame = JSON.parse(line) as {
+              id?: number;
+              method?: string;
+              params?: unknown;
+              result?: unknown;
+            };
             if (frame.id === undefined) return;
+            if (frame.method === undefined) {
+              const waiting = toolAnswers.get(frame.id);
+              if (waiting !== undefined) yield* Deferred.succeed(waiting, frame.result);
+              return;
+            }
             requests.push({ method: frame.method, params: frame.params });
             if (frame.method === options.silentOn) {
               yield* Deferred.succeed(silenced, undefined);
@@ -262,7 +276,10 @@ const makeFakeCodex = (options: { readonly silentOn?: string } = {}) =>
                   }
                 : { id: frame.id, result },
             );
-            if (frame.method === "thread/realtime/start") yield* send(codexCall.realtimeSdp);
+            if (frame.method === "thread/realtime/start") {
+              callSend = send;
+              yield* send(codexCall.realtimeSdp);
+            }
           });
         const stop = Queue.end(stdout).pipe(Effect.andThen(Deferred.succeed(exited, undefined)));
         // As the platform's spawner does, the process ends with the scope that started it.
@@ -297,10 +314,34 @@ const makeFakeCodex = (options: { readonly silentOn?: string } = {}) =>
         });
       }),
     );
+    /** The call's helper calls one of the call's tools; the text T3 answers. */
+    const callTool = (tool: string, args: unknown) =>
+      Effect.gen(function* () {
+        const id = nextToolId++;
+        const answer = yield* Deferred.make<unknown>();
+        toolAnswers.set(id, answer);
+        yield* callSend!({
+          id,
+          method: "item/tool/call",
+          params: {
+            threadId: codexCall.threadStart.thread.id,
+            turnId: "turn-1",
+            callId: `call-${id}`,
+            namespace: null,
+            tool,
+            arguments: args,
+          },
+        });
+        const result = (yield* Deferred.await(answer)) as {
+          readonly contentItems: ReadonlyArray<{ readonly text: string }>;
+        };
+        return result.contentItems.map((item) => item.text).join("");
+      });
     return {
       spawner,
       requests,
       silenced,
+      callTool,
       killed: () => killed,
       setDown: (next: boolean) => {
         down = next;
@@ -568,6 +609,88 @@ it.effect("lists the Dots for agents: the first personality line, and inCall dur
     assert.deepStrictEqual(before, entries(false));
     assert.deepStrictEqual(during, entries(true));
     assert.deepStrictEqual(after, entries(false));
+  }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
+);
+
+it.effect("the voice's hang_up answers goodbye and ends the call after its last line", () =>
+  Effect.gen(function* () {
+    const codex = yield* makeFakeCodex();
+    const dot = yield* buildDotServiceOnFakeCodex(codex.spawner);
+    const jeff = yield* dot.create(jeffSettings);
+    const inCall = dot.listForAgent.pipe(
+      Effect.map((dots) => dots.find((candidate) => candidate.id === jeff.id)!.inCall),
+    );
+    const started = yield* dot.startCall({ dotId: jeff.id, sdp: "offer-sdp" });
+    const events = yield* dot
+      .callEvents({ sessionId: started.sessionId })
+      .pipe(Stream.runCollect, Effect.forkChild);
+
+    assert.strictEqual(yield* codex.callTool("hang_up", {}), "Bye.");
+    // The voice still says the goodbye.
+    assert.isTrue(yield* inCall);
+    yield* TestClock.adjust("15 seconds");
+
+    const closed = (yield* Fiber.join(events)).at(-1);
+    assert.deepStrictEqual(closed, { type: "closed", reason: "Hung up by the voice." });
+    assert.isFalse(yield* inCall);
+  }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
+);
+
+it.effect("the voice lists the Dots and refuses a transfer to an unknown Dot or itself", () =>
+  Effect.gen(function* () {
+    const codex = yield* makeFakeCodex();
+    const dot = yield* buildDotServiceOnFakeCodex(codex.spawner);
+    const jeff = yield* dot.create({ ...jeffSettings, personality: "You are Jeff.\nYou build." });
+    const [first] = yield* firstList(dot);
+    const started = yield* dot.startCall({ dotId: first!.id, sdp: "offer-sdp" });
+    const events = yield* dot
+      .callEvents({ sessionId: started.sessionId })
+      .pipe(Stream.runCollect, Effect.forkChild);
+
+    assert.strictEqual(
+      yield* codex.callTool("list_dots", {}),
+      "The Dots: Dot (this one); Jeff: You are Jeff.",
+    );
+    assert.strictEqual(
+      yield* codex.callTool("transfer", { dot: "Geoff", handover: "The build status." }),
+      "There is no Dot named Geoff. The Dots are: Dot, Jeff.",
+    );
+    assert.strictEqual(
+      yield* codex.callTool("transfer", { dot: "dot", handover: "The build status." }),
+      "This is Dot already.",
+    );
+    // Refused transfers leave the call as it is.
+    yield* TestClock.adjust("15 seconds");
+    assert.isTrue((yield* dot.listForAgent).find((entry) => entry.id === first!.id)!.inCall);
+
+    assert.strictEqual(
+      yield* codex.callTool("transfer", { dot: " JEFF ", handover: "The build status." }),
+      "Transferring you to Jeff.",
+    );
+    yield* TestClock.adjust("15 seconds");
+
+    assert.deepStrictEqual((yield* Fiber.join(events)).at(-1), {
+      type: "closed",
+      reason: "Transferred to Jeff.",
+      transfer: { dotId: jeff.id, handover: "The build status." },
+    });
+  }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
+);
+
+it.effect("the voice's who_called names only this Dot's rings", () =>
+  Effect.gen(function* () {
+    const codex = yield* makeFakeCodex();
+    const dot = yield* buildDotServiceOnFakeCodex(codex.spawner);
+    const jeff = yield* dot.create(jeffSettings);
+    const [first] = yield* firstList(dot);
+    const started = yield* dot.startCall({ dotId: first!.id, sdp: "offer-sdp" });
+
+    assert.strictEqual(yield* codex.callTool("who_called", {}), "No thread called.");
+    yield* dot.ring({ dotId: jeff.id, threadId: ThreadId.make("thread-build"), message: "Built." });
+    yield* dot.ring({ dotId: first!.id, threadId: ThreadId.make("thread-docs"), message: "Docs." });
+
+    assert.strictEqual(yield* codex.callTool("who_called", {}), 'Waiting: "thread-docs": Docs.');
+    yield* dot.stopCall({ sessionId: started.sessionId });
   }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
 );
 

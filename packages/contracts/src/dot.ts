@@ -93,10 +93,16 @@ export type DotEnsureResult = typeof DotEnsureResult.Type;
 export const DotCallSessionId = TrimmedNonEmptyString.pipe(Schema.brand("DotCallSessionId"));
 export type DotCallSessionId = typeof DotCallSessionId.Type;
 
+/** A call the voice transferred: the Dot that takes it over, and what the owner wants from it. */
+export const DotCallTransfer = Schema.Struct({ dotId: DotId, handover: Schema.String });
+export type DotCallTransfer = typeof DotCallTransfer.Type;
+
 export const DotCallStartInput = Schema.Struct({
   dotId: DotId,
   /** The browser's complete SDP offer; it ends in CRLF and is never trimmed. */
   sdp: Schema.String,
+  /** Set on the call a transfer starts: the Dot greets the owner with it first. */
+  handover: Schema.optionalKey(Schema.String),
 });
 export type DotCallStartInput = typeof DotCallStartInput.Type;
 
@@ -133,7 +139,12 @@ export const DotCallEvent = Schema.Union([
     effort: DotRelayEffort,
   }),
   Schema.Struct({ type: Schema.Literal("relay.done"), callId: Schema.String }),
-  Schema.Struct({ type: Schema.Literal("closed"), reason: Schema.NullOr(Schema.String) }),
+  Schema.Struct({
+    type: Schema.Literal("closed"),
+    reason: Schema.NullOr(Schema.String),
+    /** Set when the voice transferred the call: the client calls that Dot at once. */
+    transfer: Schema.optionalKey(DotCallTransfer),
+  }),
 ]);
 export type DotCallEvent = typeof DotCallEvent.Type;
 
