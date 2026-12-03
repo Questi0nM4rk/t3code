@@ -3,6 +3,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { ChevronDownIcon, PhoneOffIcon } from "lucide-react";
 import { T, useGT, Var } from "gt-react";
+import { useRef } from "react";
 
 import { DotOrb } from "../../dot-orb";
 import { useThreadRouteRef } from "../../hooks/useThreadRouteTarget";
@@ -46,18 +47,21 @@ function DotTile(props: {
 }) {
   const gt = useGT();
   const navigate = useNavigate();
+  const tileRef = useRef<HTMLButtonElement>(null);
   const live = useDotCallStore((state) => props.inCall && state.phase === "live");
   const muted = useDotCallStore((state) => state.muted);
   const name = props.dot.name;
-  const label = props.ringing
-    ? gt("Pick up the call with {name}, {count} waiting", { name, count: props.ringCount })
-    : !props.inCall
-      ? gt("Call {name}", { name })
-      : !live
-        ? gt("Calling {name}…", { name })
-        : muted
-          ? gt("Unmute {name}'s call", { name })
-          : gt("Mute {name}'s call", { name });
+  const label = props.blocked
+    ? gt("{name}: hang up the current call first", { name })
+    : props.ringing
+      ? gt("Pick up the call with {name}, {count} waiting", { name, count: props.ringCount })
+      : !props.inCall
+        ? gt("Call {name}", { name })
+        : !live
+          ? gt("Calling {name}…", { name })
+          : muted
+            ? gt("Unmute {name}'s call", { name })
+            : gt("Mute {name}'s call", { name });
   const onClick = () => {
     if (!props.ringing) {
       callDot(props.dot.id, props.environmentId);
@@ -79,6 +83,7 @@ function DotTile(props: {
           "flex w-full cursor-pointer flex-col items-center gap-1 rounded-md p-1 outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset aria-disabled:cursor-default aria-disabled:hover:bg-transparent",
           props.selected && "bg-sidebar-row-hover",
         )}
+        ref={tileRef}
         aria-label={label}
         aria-pressed={live ? !muted : undefined}
         aria-current={props.selected ? "true" : undefined}
@@ -118,7 +123,11 @@ function DotTile(props: {
           aria-label={gt("Hang up {name}'s call", { name })}
           title={gt("Hang up {name}'s call", { name })}
           data-testid="dot-tile-hang-up"
-          onClick={() => void hangUpDotCall()}
+          onClick={() => {
+            // The hang-up button goes with the call, so focus stays on the Dot's tile.
+            tileRef.current?.focus();
+            void hangUpDotCall();
+          }}
         >
           <PhoneOffIcon />
         </Button>

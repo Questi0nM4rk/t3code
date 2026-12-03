@@ -5381,6 +5381,7 @@
       "v": "v"
     }
   ],
+  "f5581ef7a634232f": "{name}: hang up the current call first",
   "8536ed724d697f9b": "Pick up the call with {name}, {count} waiting",
   "5a4307bb8093754c": "Call {name}",
   "84eb5e49592c475b": "Calling {name}…",

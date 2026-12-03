@@ -387,8 +387,13 @@ function reportNoEnvironment() {
   });
 }
 
+/** Where the Dots are called: the call's environment while one runs, else the primary one. */
+function readDotEnvironmentId(): EnvironmentId | null {
+  return useDotCallStore.getState().environmentId ?? readPrimaryEnvironmentId();
+}
+
 /** The dot's click: call the active Dot, then mute and unmute while the call runs. */
-export function toggleDotCall(environmentId: EnvironmentId | null = readPrimaryEnvironmentId()) {
+export function toggleDotCall(environmentId: EnvironmentId | null = readDotEnvironmentId()) {
   const { phase, muted } = useDotCallStore.getState();
   if (phase === "live") {
     useDotCallStore.setState({ muted: !muted });
@@ -416,9 +421,8 @@ export function callDot(dotId: DotId, environmentId: EnvironmentId) {
 }
 
 /**
- * Answers the waiting rings: calls the first Dot and opens its thread. The server hears the rings
- * at the call's start and has the Dot report them; a call already running only opens the thread
- * of the Dot in it, where the report lands.
+ * Answers the waiting rings while no call runs: calls the first Dot and opens its thread. The
+ * server hears the rings at the call's start and has the Dot report them.
  */
 export function pickUpDotCall(
   environmentId: EnvironmentId | null,
@@ -428,23 +432,7 @@ export function pickUpDotCall(
     reportNoEnvironment();
     return;
   }
-  if (useDotCallStore.getState().phase === "idle") {
-    void startDotCall(environmentId, null, openThread);
-    return;
-  }
-  void dotIdToCall(environmentId, useDotCallStore.getState().dotId)
-    .then((dotId) =>
-      runAtomCommand(
-        appAtomRegistry,
-        dotEnsure,
-        { environmentId, input: { dotId } },
-        { reportFailure: false },
-      ),
-    )
-    .then((ensured) => {
-      if (ensured._tag === "Success") openThread(ensured.value.threadId);
-    })
-    .catch((error: unknown) => reportFailure(m(msg("Couldn't call the Dot")), error));
+  void startDotCall(environmentId, null, openThread);
 }
 
 /** Holding right Shift talks while the microphone is muted. */

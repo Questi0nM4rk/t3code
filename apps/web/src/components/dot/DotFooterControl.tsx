@@ -83,16 +83,16 @@ export function DotFooterControl() {
   const { data: dots } = useEnvironmentQuery<ReadonlyArray<Dot>, unknown>(
     dotEnvironmentId === null ? null : dotList({ environmentId: dotEnvironmentId, input: {} }),
   );
-  // A call shows the Dot it talks to; otherwise the Dot clicked last. Until the list arrives,
-  // nothing is drawn in its place.
-  const activeDot = pickDot(dots ?? [], activeDotId);
-  const shownDot = pickDot(dots ?? [], callDotId ?? activeDotId);
   const relaying = (view?.working.length ?? 0) > 0;
   const { data: rings } = useEnvironmentQuery<ReadonlyArray<DotRing>, unknown>(
     dotEnvironmentId === null ? null : dotRings({ environmentId: dotEnvironmentId, input: {} }),
   );
   const ringCount = rings?.length ?? 0;
   const ringing = phase === "idle" && ringCount > 0;
+  // A call shows the Dot it talks to; a waiting ring, the first Dot, which a pick-up calls;
+  // otherwise the Dot clicked last. Until the list arrives, nothing is drawn in its place.
+  const activeDot = pickDot(dots ?? [], activeDotId);
+  const shownDot = pickDot(dots ?? [], ringing ? null : (callDotId ?? activeDotId));
   const navigate = useNavigate();
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens to right Shift on the window while a call is live, for push to talk
@@ -159,7 +159,7 @@ export function DotFooterControl() {
                   params: { environmentId: dotEnvironmentId, threadId },
                 });
               })
-            : toggleDotCall()
+            : toggleDotCall(dotEnvironmentId)
         }
       >
         <span className="relative block">
@@ -207,7 +207,6 @@ export function DotFooterControl() {
         aria-label={gt("Show the Dots")}
         title={gt("Show the Dots")}
         aria-expanded={false}
-        aria-controls={panelId}
         data-testid="dot-panel-toggle"
         ref={focusToggle}
         onClick={() => setPanelOpen(true)}
