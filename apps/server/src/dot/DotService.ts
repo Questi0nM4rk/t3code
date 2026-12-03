@@ -14,6 +14,8 @@ import {
   type DotRing,
   type DotSettings,
   type DotUpdateInput,
+  type DotVoiceOptions,
+  type DotVoiceOptionsInput,
   type DotVoiceSettings,
   MessageId,
   type ModelSelection,
@@ -82,6 +84,13 @@ const isDotError = Schema.is(DotError);
 
 const decodeStartedThread = Schema.decodeUnknownEffect(
   Schema.Struct({ thread: Schema.Struct({ id: Schema.String }) }),
+);
+
+// A call starts realtime version "v3", so the voices it takes are the v3 list.
+const decodeListedVoices = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    voices: Schema.Struct({ v3: Schema.optionalKey(Schema.Array(Schema.String)) }),
+  }),
 );
 
 /**
@@ -156,6 +165,10 @@ export class DotService extends Context.Service<
     readonly remove: (input: DotIdInput) => Effect.Effect<void, DotError>;
     /** A Dot's hidden project and its one thread, created on first use. */
     readonly ensure: (input: DotIdInput) => Effect.Effect<DotEnsureResult, DotError>;
+    /** The voices Codex lists, and the model selection the Dot's thread runs with. */
+    readonly voiceOptions: (
+      input: DotVoiceOptionsInput,
+    ) => Effect.Effect<DotVoiceOptions, DotError>;
     readonly startCall: (input: DotCallStartInput) => Effect.Effect<DotCallStartResult, DotError>;
     readonly stopCall: (input: DotCallSessionInput) => Effect.Effect<void>;
     readonly callEvents: (input: DotCallSessionInput) => Stream.Stream<DotCallEvent, DotError>;
@@ -412,6 +425,30 @@ const make = Effect.gen(function* () {
   const ensure = (input: DotIdInput) =>
     ensureDot(input.dotId).pipe(Effect.mapError(setupFailed), Effect.withSpan("DotService.ensure"));
 
+  // A new Dot runs on what `create` would launch it with; a Dot's own settings sit over its thread's.
+  const voiceOptions = Effect.fn("DotService.voiceOptions")(function* (
+    input: DotVoiceOptionsInput,
+  ) {
+    const modelSelection =
+      input.dotId === null
+        ? yield* dotModelSelection
+        : withDotVoice(
+            (yield* threads.getThreadRecords((yield* ensureDot(input.dotId)).threadId, [])).thread
+              .modelSelection,
+            (yield* findDot(input.dotId)).voice,
+          );
+    const instance = yield* providers.getInstance(modelSelection.instanceId);
+    const launch = instance?.enabled === true ? instance.codexAppServerLaunch : undefined;
+    if (launch === undefined) return yield* new DotError({ reason: "codex-unavailable" });
+    const listed = yield* withCodexAppServerClient({ ...launch, cwd: config.baseDir }).pipe(
+      Effect.flatMap(({ client }) => client.raw.request("thread/realtime/listVoices", {})),
+      Effect.flatMap(decodeListedVoices),
+      Effect.scoped,
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+    return { voices: listed.voices.v3 ?? [], modelSelection } satisfies DotVoiceOptions;
+  }, Effect.mapError(setupFailed));
+
   // The record is saved first; its project and thread then come from the same path as `ensure`,
   // so a failure there is healed by the next `ensure`, never repeated as an orphan.
   const create = Effect.fn("DotService.create")(function* (input: DotCreateInput) {
@@ -583,7 +620,8 @@ const make = Effect.gen(function* () {
   const startCall = Effect.fn("DotService.startCall")(function* (input: DotCallStartInput) {
     // A call speaks into the called Dot's one thread, and runs in that Dot's folder.
     const { threadId: dotThreadId } = yield* ensure({ dotId: input.dotId });
-    const dotRoot = (yield* findDot(input.dotId).pipe(Effect.mapError(setupFailed))).workspaceRoot;
+    const dot = yield* findDot(input.dotId).pipe(Effect.mapError(setupFailed));
+    const dotRoot = dot.workspaceRoot;
     const records = yield* threads
       .getThreadRecords(dotThreadId, ["messages"])
       .pipe(Effect.mapError(setupFailed));
@@ -617,7 +655,7 @@ const make = Effect.gen(function* () {
       Effect.suspend(() => Effect.logInfo("Dot call ended", { sessionId, reason: closedReason })),
     );
     yield* calls.begin({ sessionId, scope, events });
-    yield* Effect.logInfo("Dot call started", { sessionId });
+    yield* Effect.logInfo("Dot call started", { sessionId, voice: dot.voice.voice ?? null });
 
     const setup = Effect.gen(function* () {
       const { client } = yield* withCodexAppServerClient({ ...launch, cwd: dotRoot }).pipe(
@@ -754,6 +792,8 @@ const make = Effect.gen(function* () {
         delegationAckFiller: false,
         transport: { type: "webrtc", sdp: input.sdp },
         realtimeStartInstructions: voiceInstructions(czech),
+        // Without one, Codex speaks in its default voice.
+        ...(dot.voice.voice === undefined ? {} : { voice: dot.voice.voice }),
       });
 
       // Hands the voice the report and waits for it to say something that carries the report's
@@ -860,6 +900,7 @@ const make = Effect.gen(function* () {
     update,
     remove,
     ensure,
+    voiceOptions,
     startCall,
     stopCall,
     callEvents,

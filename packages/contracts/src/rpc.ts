@@ -453,6 +453,8 @@ import {
   DotRing,
   DotRingsInput,
   DotUpdateInput,
+  DotVoiceOptions,
+  DotVoiceOptionsInput,
 } from "./dot.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
@@ -479,6 +481,7 @@ export const WS_METHODS = {
   dotUpdate: "dot.update",
   dotDelete: "dot.delete",
   dotEnsure: "dot.ensure",
+  dotVoiceOptions: "dot.voiceOptions",
   dotCallStart: "dot.call.start",
   dotCallStop: "dot.call.stop",
   dotCallEvents: "dot.call.events",
@@ -1663,6 +1666,13 @@ const WsDotDeleteRpc = Rpc.make(WS_METHODS.dotDelete, {
   error: DotRpcError,
 });
 
+/** The voices Codex lists, and the model selection the Dot's thread runs with. */
+const WsDotVoiceOptionsRpc = Rpc.make(WS_METHODS.dotVoiceOptions, {
+  payload: DotVoiceOptionsInput,
+  success: DotVoiceOptions,
+  error: DotRpcError,
+});
+
 const WsDotEnsureRpc = Rpc.make(WS_METHODS.dotEnsure, {
   payload: DotEnsureInput,
   success: DotEnsureResult,
@@ -2495,6 +2505,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsDotUpdateRpc,
   WsDotDeleteRpc,
   WsDotEnsureRpc,
+  WsDotVoiceOptionsRpc,
   WsDotCallStartRpc,
   WsDotCallStopRpc,
   WsDotCallEventsRpc,

@@ -190,6 +190,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.dotUpdate]: "orchestration",
   [WS_METHODS.dotDelete]: "orchestration",
   [WS_METHODS.dotEnsure]: "orchestration",
+  [WS_METHODS.dotVoiceOptions]: "orchestration",
   [WS_METHODS.dotCallStart]: "orchestration",
   [WS_METHODS.dotCallStop]: "orchestration",
   [WS_METHODS.dotCallEvents]: "orchestration",
