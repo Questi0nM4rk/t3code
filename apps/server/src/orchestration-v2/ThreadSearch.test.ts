@@ -291,7 +291,7 @@ it.layer(layerTest)("ThreadSearch", (it) => {
       for (const match of ['"needle"', null]) {
         const plan = yield* sql<{
           readonly detail: string;
-        }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { match, substrings: "[]", shortSpellings: "[]", projectId: null, excludedThreadIds: "[]" })}`;
+        }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { match, substrings: "[]", shortSpellings: "[]", projectId: null, excludedThreadIds: "[]", excludedProjectIds: "[]" })}`;
         assert.isFalse(
           plan.some((row) => row.detail.includes("TEMP B-TREE")),
           plan.map((row) => row.detail).join("\n"),
@@ -1358,6 +1358,49 @@ it.layer(layerTest)("ThreadSearch.searchThreads", (it) => {
       assert.include(
         matches.map((match) => match.threadId),
         messageOnly,
+      );
+    }),
+  );
+
+  it.effect("leaves the threads of a Dot's project out before the hit limit", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const dotProject = ProjectId.make("project:plover-dot");
+      const project = ProjectId.make("project:plover");
+      const dotThread = ThreadId.make("thread:plover-dot");
+      const normal = ThreadId.make("thread:plover-normal");
+      yield* createProject(dotProject);
+      yield* createProject(project);
+      yield* Effect.forEach(
+        [
+          // The Dot's thread matches best by title and by message, and there is room for one hit.
+          thread(dotThread, dotProject, { title: "Plover" }),
+          message(dotThread, "plover-dot", "user", "plover plover plover", { minute: 5 }),
+          thread(normal, project, { title: "Notes" }),
+          message(normal, "plover-normal", "user", "a plover note", { minute: 1 }),
+        ],
+        projections.apply,
+        { discard: true },
+      );
+      const excludedProjectIds = [dotProject];
+      const ids = (matches: ReadonlyArray<{ readonly threadId: ThreadId }>) =>
+        matches.map((match) => match.threadId);
+
+      assert.deepStrictEqual(
+        ids(
+          (yield* search.searchThreads({ query: "plover", limit: 1, excludedProjectIds })).matches,
+        ),
+        [normal],
+      );
+      assert.deepStrictEqual(
+        ids((yield* search.search({ query: "plover", limit: 1, excludedProjectIds })).matches),
+        [normal],
+      );
+      // Without the exclusion the Dot's thread takes the slot.
+      assert.deepStrictEqual(
+        ids((yield* search.searchThreads({ query: "plover", limit: 1 })).matches),
+        [dotThread],
       );
     }),
   );

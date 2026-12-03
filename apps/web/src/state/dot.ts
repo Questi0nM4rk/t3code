@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { type EnvironmentId, WS_METHODS } from "@t3tools/contracts";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   createEnvironmentRpcCommand,
   createEnvironmentRpcSubscriptionAtomFamily,
@@ -17,25 +18,51 @@ export const dotList = createEnvironmentRpcSubscriptionAtomFamily(connectionAtom
   tag: WS_METHODS.dotList,
 });
 
+// A folder stays hidden once seen. The server config names the Dots only as it loaded, and a Dot
+// made and deleted since then is in neither the config nor the live list, but its project stays
+// Dot data. The server sends every project, so this client memory is what hides it; like the
+// other thread atoms it keeps what it has seen and only adds.
+const seenDotRoots = new Map<EnvironmentId, Set<string>>();
+
 /**
- * Every Dot's folder, by environment: the projects that lists hide. The server config names the
- * Dots it loaded with, so nothing shows before the live list arrives or while it fails; the live
- * list adds the Dots made since.
+ * Every Dot's folder, deleted Dots included, by environment: the projects that lists hide. The
+ * server config names the Dots it loaded with, so nothing shows before the live list arrives or
+ * while it fails; the live list adds the Dots made since.
  */
 const dotWorkspaceRootsAtom = Atom.make((get) => {
   const roots = new Map<EnvironmentId, ReadonlySet<string>>();
   for (const [environmentId, config] of get(environmentPresentations.serverConfigsAtom)) {
     const dots = AsyncResult.getOrElse(get(dotList({ environmentId, input: {} })), () => []);
-    roots.set(
-      environmentId,
-      new Set([...(config.dotWorkspaceRoots ?? []), ...dots.map((dot) => dot.workspaceRoot)]),
-    );
+    const seen = seenDotRoots.get(environmentId) ?? new Set<string>();
+    for (const root of [
+      ...(config.dotWorkspaceRoots ?? []),
+      ...dots.map((dot) => dot.workspaceRoot),
+    ]) {
+      seen.add(root);
+    }
+    seenDotRoots.set(environmentId, seen);
+    roots.set(environmentId, new Set(seen));
   }
   return roots;
 }).pipe(Atom.withLabel("environment-dot-workspace-roots"));
 
 export function useDotWorkspaceRoots(): ReadonlyMap<EnvironmentId, ReadonlySet<string>> {
   return useAtomValue(dotWorkspaceRootsAtom);
+}
+
+/** The thread of every Dot, by `threadKey`: a Dot thread has no shell row, and its route must open. */
+const dotThreadKeysAtom = Atom.make((get) => {
+  const keys = new Set<string>();
+  for (const environmentId of get(environmentPresentations.serverConfigsAtom).keys()) {
+    for (const dot of AsyncResult.getOrElse(get(dotList({ environmentId, input: {} })), () => [])) {
+      if (dot.threadId !== null) keys.add(threadKey({ environmentId, threadId: dot.threadId }));
+    }
+  }
+  return keys as ReadonlySet<string>;
+}).pipe(Atom.withLabel("environment-dot-thread-keys"));
+
+export function useDotThreadKeys(): ReadonlySet<string> {
+  return useAtomValue(dotThreadKeysAtom);
 }
 
 export const dotEnsure = createEnvironmentRpcCommand(connectionAtomRuntime, {

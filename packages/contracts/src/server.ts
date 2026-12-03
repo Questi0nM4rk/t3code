@@ -745,8 +745,9 @@ export const ServerConfig = Schema.Struct({
   secretRequestReferences: Schema.optionalKey(Schema.Boolean),
   scratchWorkspaceRoot: Schema.optionalKey(TrimmedNonEmptyString),
   /**
-   * Every Dot's hidden folder when the config loaded; clients leave their projects out of project
-   * lists, together with the folders of the Dots that `dot.list` reports since.
+   * Every Dot's hidden folder, deleted Dots included, when the config loaded; clients leave their
+   * projects out of project lists, together with the folders of the Dots that `dot.list` reports
+   * since.
    */
   dotWorkspaceRoots: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
   newProjectsRoot: Schema.optionalKey(TrimmedNonEmptyString),

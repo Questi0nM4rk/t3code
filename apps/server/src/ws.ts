@@ -287,6 +287,11 @@ import {
 import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as DotService from "./dot/DotService.ts";
+import {
+  HiddenDotProjects,
+  readingWithoutDotThreads,
+  withoutDotThreads,
+} from "./dot/dotThreads.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import { requestUrl } from "./requestUrl.ts";
 
@@ -1155,6 +1160,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     const projects = yield* ProjectStore.ProjectStoreV2;
     const projectService = yield* ProjectService.ProjectService;
     const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
+    const hiddenDotProjects = yield* HiddenDotProjects;
     let subagentThreadIds = new Set<string>();
     const filterSubagentTranscript = (stored: ApplicationStoredEvent) =>
       shouldPublishShellApplicationEvent(stored, subagentThreadIds);
@@ -1176,14 +1182,20 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       },
     );
     const loadSnapshot = Effect.fn("ws.orchestrationV2.loadShellSnapshot")(function* () {
+      const hidden = yield* hiddenDotProjects;
       const forSubscriber = yield* loadSubscriberShellSnapshot({
         sql,
-        listShellIndex: threadManagement.listActiveShellIndex(),
+        listShellIndex: threadManagement
+          .listActiveShellIndex()
+          .pipe(Effect.map((index) => withoutDotThreads(index, hidden))),
         readThreads: (threadIds) =>
-          threadManagement.readShellSnapshot({
-            location: "active",
-            ...(threadIds === undefined ? {} : { threadIds }),
-          }),
+          readingWithoutDotThreads(
+            hidden,
+            threadManagement.readShellSnapshot({
+              location: "active",
+              ...(threadIds === undefined ? {} : { threadIds }),
+            }),
+          ),
         listProjects: projects.listShells(),
         latestSequence: applicationEvents.latestApplicationSequence,
         options: {
@@ -1229,6 +1241,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     const projectShellItems = Effect.fn("ws.orchestrationV2.projectShellItems")(function* (
       events: ReadonlyArray<ShellApplicationEvent>,
     ) {
+      const hidden = yield* hiddenDotProjects;
       const coalesced = coalesceShellApplicationEvents(events);
       const threadIds = coalesced.flatMap((stored) =>
         "aggregateKind" in stored ? [] : [stored.event.threadId],
@@ -1248,7 +1261,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
                 (shell) => [shell.id, shell] as const,
               ),
             );
-      return yield* Effect.forEach(
+      const items = yield* Effect.forEach(
         coalesced,
         (stored) =>
           Effect.gen(function* () {
@@ -1260,10 +1273,13 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
               batchedShells === null
                 ? yield* threadManagement.getThreadShell(threadId)
                 : (batchedShells.get(threadId) ?? null);
+            // A Dot's thread never reaches a client's lists.
+            if (shell !== null && hidden.has(shell.projectId)) return null;
             return shellStreamItemFromThreadShell({ stored, shell });
           }),
         { concurrency: 8 },
       );
+      return items.filter((item) => item !== null);
     });
 
     const toShellStream = <E, R>(stream: Stream.Stream<ShellApplicationEvent, E, R>) =>
@@ -1526,6 +1542,7 @@ export const layerWsRpc = (
       const agentSessionScanner = yield* AgentSessionScanner.AgentSessionScanner;
       const agentSessionImporter = yield* AgentSessionImporter.AgentSessionImporter;
       const dot = yield* DotService.DotService;
+      const hiddenDotProjects = yield* HiddenDotProjects;
       const checkpointDiffQuery = yield* CheckpointDiffQuery.CheckpointDiffQuery;
       const nativeChildWork = yield* NativeChildWorkQuery.NativeChildWorkQuery;
       const keybindings = yield* Keybindings.Keybindings;
@@ -1930,9 +1947,13 @@ export const layerWsRpc = (
           .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid);
 
       const getOrchestrationV2ArchivedShellSnapshot = Effect.gen(function* () {
+        const hidden = yield* hiddenDotProjects;
         const { threads, projects, snapshotSequence } = yield* loadShellSnapshotParts({
           sql,
-          readThreads: threadManagement.readShellSnapshot({ location: "archive" }),
+          readThreads: readingWithoutDotThreads(
+            hidden,
+            threadManagement.readShellSnapshot({ location: "archive" }),
+          ),
           listProjects: projectStore.listShells(),
           latestSequence: applicationEvents.latestApplicationSequence,
         });
@@ -1965,7 +1986,11 @@ export const layerWsRpc = (
         ) {
           const { threads, snapshotSequence } = yield* loadShellSnapshotParts({
             sql,
-            readThreads: threadManagement.readShellSnapshot({ location: "active", ...options }),
+            // A Dot's thread is in no family or worktree list, so an open Dot thread has no row.
+            readThreads: readingWithoutDotThreads(
+              yield* hiddenDotProjects,
+              threadManagement.readShellSnapshot({ location: "active", ...options }),
+            ),
             listProjects: Effect.succeed([]),
             latestSequence: applicationEvents.latestApplicationSequence,
           }).pipe(
@@ -2098,15 +2123,20 @@ export const layerWsRpc = (
             .searchThreadStream(input)
             .pipe(Stream.mapError((cause) => new OrchestrationV2SearchThreadError({ cause }))),
         [ORCHESTRATION_V2_WS_METHODS.searchThreads]: (input) =>
-          ThreadSearch.searchThreadsWithOlderSettledRows({
-            request: input,
-            search: threadSearch.search,
-            searchOlderSettled: threadSearch.searchOlderSettled,
-            sql,
-            readThreads: (threadIds) =>
-              threadManagement.readShellSnapshot({ location: "active", threadIds }),
-            latestSequence: applicationEvents.latestApplicationSequence,
-          }).pipe(
+          hiddenDotProjects.pipe(
+            Effect.flatMap((hidden) =>
+              ThreadSearch.searchThreadsWithOlderSettledRows({
+                request: input,
+                search: threadSearch.search,
+                searchOlderSettled: threadSearch.searchOlderSettled,
+                sql,
+                readThreads: (threadIds) =>
+                  threadManagement.readShellSnapshot({ location: "active", threadIds }),
+                latestSequence: applicationEvents.latestApplicationSequence,
+                // A Dot's threads are in no search, left out before the limits.
+                excludedProjectIds: [...hidden],
+              }),
+            ),
             Effect.mapError(
               (cause) =>
                 new OrchestrationSearchThreadsError({
@@ -2140,13 +2170,20 @@ export const layerWsRpc = (
             ),
           ),
         [ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads]: (input) =>
-          loadOlderSettledThreadsPage({
-            sql,
-            listThreads: threadManagement.listOlderSettledThreads(input),
-            readThreads: (threadIds) =>
-              threadManagement.readShellSnapshot({ location: "active", threadIds }),
-            latestSequence: applicationEvents.latestApplicationSequence,
-          }).pipe(
+          hiddenDotProjects.pipe(
+            Effect.flatMap((hidden) =>
+              loadOlderSettledThreadsPage({
+                sql,
+                // Left out in the store's query, so a page keeps its full size.
+                listThreads: threadManagement.listOlderSettledThreads({
+                  ...input,
+                  excludedProjectIds: [...hidden],
+                }),
+                readThreads: (threadIds) =>
+                  threadManagement.readShellSnapshot({ location: "active", threadIds }),
+                latestSequence: applicationEvents.latestApplicationSequence,
+              }),
+            ),
             Effect.mapError(
               (cause) =>
                 new OrchestrationV2GetShellSnapshotError({

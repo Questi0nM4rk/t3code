@@ -18,6 +18,7 @@ import {
   useQuietThreadShell,
 } from "../state/entities";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { useDotThreadKeys } from "../state/dot";
 import { useEnvironmentShellStatus } from "../state/shell";
 import { environmentThreadShells, threadFamilies, useEnvironmentThread } from "../state/threads";
 import {
@@ -108,7 +109,14 @@ export function ThreadRouteView({
     unlistedThreadRef?.environmentId ?? null,
     unlistedThreadRef?.threadId ?? null,
   );
-  useOpenThreadFamily(serverThreadRef, bootstrapComplete && unlistedThreadRef !== null);
+  // A Dot's thread is in no list, so it is always off the shell: it has no family to read, and no
+  // tag filter judges it.
+  const dotThreadKeys = useDotThreadKeys();
+  const isDotThread = serverThreadRef !== null && dotThreadKeys.has(threadKey(serverThreadRef));
+  useOpenThreadFamily(
+    serverThreadRef,
+    bootstrapComplete && unlistedThreadRef !== null && !isDotThread,
+  );
   const hiddenKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
   const unlistedThread = Option.getOrNull(Option.map(unlistedThreadDetail.data, (p) => p.thread));
   const unlistedParentKey =
@@ -125,6 +133,7 @@ export function ThreadRouteView({
   // as the child of a loaded, visible parent (lineage never changes); anything else stays closed.
   const offShellBlocked =
     hidingAnywhere &&
+    !isDotThread &&
     unlistedThreadRef !== null &&
     !(
       unlistedParentKey !== null &&

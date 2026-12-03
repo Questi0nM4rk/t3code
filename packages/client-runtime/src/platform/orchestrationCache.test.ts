@@ -74,7 +74,7 @@ describe("orchestration cache envelopes", () => {
     expect(decoded.visibleTurnItems.find((entry) => entry.item.id === item.id)?.item).toEqual(item);
   });
 
-  it("rejects thread snapshots saved before human history was bounded, but not shells", () => {
+  it("rejects thread snapshots saved before human history was bounded, and shells saved before Dot threads were left out", () => {
     const currentThread = encodeStoredThreadSnapshotJson({
       schemaVersion: ORCHESTRATION_THREAD_CACHE_SCHEMA_VERSION,
       environmentId,
@@ -93,7 +93,11 @@ describe("orchestration cache envelopes", () => {
       environmentId,
       snapshot: v2ShellSnapshot,
     });
-    expect(decodeStoredShellSnapshotSync(shell).schemaVersion).toBe(3);
+    expect(decodeStoredShellSnapshotSync(shell).schemaVersion).toBe(
+      ORCHESTRATION_CACHE_SCHEMA_VERSION,
+    );
+    // A shell cache from before the server left Dot threads out may hold their rows.
+    expect(() => decodeStoredShellSnapshotSync({ ...shell, schemaVersion: 3 })).toThrow();
   });
 
   it.effect("discards V1-versioned cache envelopes after a decode failure", () =>
