@@ -65,6 +65,27 @@ export function useDotThreadKeys(): ReadonlySet<string> {
   return useAtomValue(dotThreadKeysAtom);
 }
 
+export const dotCreate = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:dot:create",
+  tag: WS_METHODS.dotCreate,
+});
+
+export const dotUpdate = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:dot:update",
+  tag: WS_METHODS.dotUpdate,
+});
+
+export const dotDelete = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:dot:delete",
+  tag: WS_METHODS.dotDelete,
+});
+
+/** What the create and edit window offers, asked each time it opens. */
+export const dotVoiceOptions = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:dot:voice-options",
+  tag: WS_METHODS.dotVoiceOptions,
+});
+
 export const dotEnsure = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "environment-data:dot:ensure",
   tag: WS_METHODS.dotEnsure,

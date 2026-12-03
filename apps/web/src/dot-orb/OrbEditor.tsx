@@ -5,7 +5,7 @@ import { Button } from "~/components/ui/button";
 import { ColorHueSlider, ColorSaturationValuePlane } from "~/components/ui/color-picker";
 import { hexToHsv, hsvToHex, type HsvColor } from "~/lib/color";
 import { faceContrast, ORB_MIN_FACE_CONTRAST } from "@t3tools/shared/orbColor";
-import { setBulge, setFaceParam, setStopColor } from "./orbEdit";
+import { randomSeed, setBulge, setFaceParam, setStopColor } from "./orbEdit";
 import {
   generateOrbLook,
   ORB_BULGE_LIMIT,
@@ -18,10 +18,6 @@ import {
 } from "@t3tools/shared/orbLook";
 import { reconcilePickerColor, type PickerColor } from "./orbPicker";
 import { OrbPreview } from "./OrbPreview";
-
-function randomSeed(): number {
-  return crypto.getRandomValues(new Uint32Array(1))[0] ?? 0;
-}
 
 function OrbSlider({
   label,

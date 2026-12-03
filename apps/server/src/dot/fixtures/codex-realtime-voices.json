@@ -1,0 +1,36 @@
+{
+  "voices": {
+    "v1": ["juniper", "maple", "spruce", "ember", "vale", "breeze", "arbor", "sol", "cove"],
+    "v2": ["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"],
+    "v3": [
+      "juniper",
+      "maple",
+      "spruce",
+      "ember",
+      "vale",
+      "breeze",
+      "arbor",
+      "sol",
+      "cove",
+      "marin",
+      "aube",
+      "bubbie",
+      "haetsal",
+      "hanul",
+      "himari",
+      "leher",
+      "miko",
+      "neer",
+      "porto",
+      "rindo",
+      "rio",
+      "rivage",
+      "selva",
+      "sonna",
+      "tinta",
+      "viola"
+    ],
+    "defaultV1": "cove",
+    "defaultV2": "marin"
+  }
+}

@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { ModelSelection } from "./modelSelection.ts";
 
 export const DotId = TrimmedNonEmptyString.pipe(Schema.brand("DotId"));
 export type DotId = typeof DotId.Type;
@@ -34,7 +35,7 @@ export const DotVoiceSettings = Schema.Struct({
 });
 export type DotVoiceSettings = typeof DotVoiceSettings.Type;
 
-const DOT_PERSONALITY_MAX_LENGTH = 4000;
+export const DOT_PERSONALITY_MAX_LENGTH = 4000;
 
 export const DotSettings = Schema.Struct({
   name: TrimmedNonEmptyString,
@@ -67,6 +68,18 @@ export type DotUpdateInput = typeof DotUpdateInput.Type;
 
 export const DotIdInput = Schema.Struct({ dotId: DotId });
 export type DotIdInput = typeof DotIdInput.Type;
+
+/** What the create and edit window offers; a new Dot's `dotId` is null. */
+export const DotVoiceOptionsInput = Schema.Struct({ dotId: Schema.NullOr(DotId) });
+export type DotVoiceOptionsInput = typeof DotVoiceOptionsInput.Type;
+
+export const DotVoiceOptions = Schema.Struct({
+  /** The voices Codex lists for the Dot's realtime calls. */
+  voices: Schema.Array(TrimmedNonEmptyString),
+  /** What the Dot's thread runs with: its model, effort and service tier, on this Codex instance. */
+  modelSelection: ModelSelection,
+});
+export type DotVoiceOptions = typeof DotVoiceOptions.Type;
 
 export const DotEnsureInput = DotIdInput;
 export type DotEnsureInput = typeof DotEnsureInput.Type;
@@ -148,9 +161,16 @@ export class DotError extends Schema.TaggedError<DotError>()("DotError", {
     "not-found",
     "invalid-look",
     "dot-rings-itself",
+    "codex-timeout",
+    "unknown-voice",
+    "unknown-model",
+    "unknown-effort",
+    "unknown-service-tier",
   ]),
   /** Codex's own words when it refused the call. */
   codexMessage: Schema.optional(Schema.String),
+  /** The voice, model, effort or tier Codex does not offer. */
+  value: Schema.optional(Schema.String),
   cause: Schema.optional(Schema.Defect()),
 }) {
   override get message(): string {
@@ -173,6 +193,16 @@ export class DotError extends Schema.TaggedError<DotError>()("DotError", {
         return "The Dot's look is not a valid orb.";
       case "dot-rings-itself":
         return "A Dot's own thread cannot call the owner through a Dot.";
+      case "codex-timeout":
+        return "Codex did not answer in time.";
+      case "unknown-voice":
+        return `Codex has no voice "${this.value}" for calls.`;
+      case "unknown-model":
+        return `Codex has no model "${this.value}".`;
+      case "unknown-effort":
+        return `The model has no reasoning effort "${this.value}".`;
+      case "unknown-service-tier":
+        return `The model has no speed "${this.value}".`;
     }
   }
 }

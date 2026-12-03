@@ -8,6 +8,10 @@ import {
   type OrbLook,
 } from "@t3tools/shared/orbLook";
 
+export function randomSeed(): number {
+  return crypto.getRandomValues(new Uint32Array(1))[0] ?? 0;
+}
+
 const ORB_BULGE_SLIDER = {
   min: -ORB_BULGE_LIMIT,
   max: ORB_BULGE_LIMIT,
