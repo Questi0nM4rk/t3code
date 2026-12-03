@@ -161,9 +161,16 @@ export class DotError extends Schema.TaggedError<DotError>()("DotError", {
     "not-found",
     "invalid-look",
     "dot-rings-itself",
+    "codex-timeout",
+    "unknown-voice",
+    "unknown-model",
+    "unknown-effort",
+    "unknown-service-tier",
   ]),
   /** Codex's own words when it refused the call. */
   codexMessage: Schema.optional(Schema.String),
+  /** The voice, model, effort or tier Codex does not offer. */
+  value: Schema.optional(Schema.String),
   cause: Schema.optional(Schema.Defect()),
 }) {
   override get message(): string {
@@ -186,6 +193,16 @@ export class DotError extends Schema.TaggedError<DotError>()("DotError", {
         return "The Dot's look is not a valid orb.";
       case "dot-rings-itself":
         return "A Dot's own thread cannot call the owner through a Dot.";
+      case "codex-timeout":
+        return "Codex did not answer in time.";
+      case "unknown-voice":
+        return `Codex has no voice "${this.value}" for calls.`;
+      case "unknown-model":
+        return `Codex has no model "${this.value}".`;
+      case "unknown-effort":
+        return `The model has no reasoning effort "${this.value}".`;
+      case "unknown-service-tier":
+        return `The model has no speed "${this.value}".`;
     }
   }
 }

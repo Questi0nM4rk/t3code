@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  type DotVoiceSettings,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -13,14 +14,21 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { generateOrbLook } from "@t3tools/shared/orbLook";
+import type * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as Queue from "effect/Queue";
+import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -50,6 +58,10 @@ import * as DotService from "./DotService.ts";
 import { HiddenDotProjects } from "./dotThreads.ts";
 // Recorded from a live dev server: the Codex provider's model snapshot, as the Dot reads it.
 import codexModels from "./fixtures/codex-models.json" with { type: "json" };
+// Recorded from `codex app-server` 0.173.0: its answers to initialize (home path neutralized) and
+// thread/realtime/listVoices.
+import codexInitialize from "./fixtures/codex-initialize.json" with { type: "json" };
+import codexVoices from "./fixtures/codex-realtime-voices.json" with { type: "json" };
 
 const layerPlatformTest = Layer.merge(
   Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
@@ -193,6 +205,101 @@ const jeffSettings = {
   personality: "You are Jeff.",
   voice: {},
 };
+
+interface CodexRequest {
+  readonly method: string;
+  readonly params: unknown;
+}
+
+/**
+ * A Codex app-server on stdio for the Dot: it answers initialize and listVoices with the recorded
+ * frames, every other request with an empty result, and a realtime start with an SDP answer. It
+ * records each request it gets and counts the processes ended with their scope. `silentOn` names a request it never
+ * answers, as a Codex that hangs.
+ */
+const makeFakeCodex = (options: { readonly silentOn?: string } = {}) =>
+  Effect.gen(function* () {
+    const requests: Array<CodexRequest> = [];
+    // Done once Codex holds the request it never answers.
+    const silenced = yield* Deferred.make<void>();
+    let killed = 0;
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const spawner = ChildProcessSpawner.make(() =>
+      Effect.gen(function* () {
+        const stdout = yield* Queue.unbounded<Uint8Array, Cause.Done>();
+        const exited = yield* Deferred.make<void>();
+        const send = (frame: unknown) =>
+          Queue.offer(stdout, encoder.encode(`${JSON.stringify(frame)}\n`));
+        let pending = "";
+        const answer = (line: string) =>
+          Effect.gen(function* () {
+            const frame = JSON.parse(line) as { id?: number; method: string; params?: unknown };
+            if (frame.id === undefined) return;
+            requests.push({ method: frame.method, params: frame.params });
+            if (frame.method === options.silentOn) {
+              yield* Deferred.succeed(silenced, undefined);
+              return;
+            }
+            const result =
+              frame.method === "initialize"
+                ? codexInitialize
+                : frame.method === "thread/realtime/listVoices"
+                  ? codexVoices
+                  : frame.method === "thread/start"
+                    ? { thread: { id: "realtime-thread" } }
+                    : {};
+            yield* send({ id: frame.id, result });
+            if (frame.method === "thread/realtime/start") {
+              yield* send({
+                method: "thread/realtime/sdp",
+                params: { threadId: "realtime-thread", sdp: "answer-sdp" },
+              });
+            }
+          });
+        const stop = Queue.end(stdout).pipe(Effect.andThen(Deferred.succeed(exited, undefined)));
+        // As the platform's spawner does, the process ends with the scope that started it.
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            killed += 1;
+          }).pipe(Effect.andThen(stop)),
+        );
+        return ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(1),
+          exitCode: Deferred.await(exited).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
+          isRunning: Deferred.isDone(exited).pipe(Effect.map((done) => !done)),
+          kill: () => Effect.asVoid(stop),
+          unref: Effect.succeed(Effect.void),
+          stdin: Sink.forEach((chunk: Uint8Array) => {
+            pending += decoder.decode(chunk);
+            const lines = pending.split("\n");
+            pending = lines.pop() ?? "";
+            return Effect.forEach(
+              lines.filter((line) => line.length > 0),
+              answer,
+              {
+                discard: true,
+              },
+            );
+          }),
+          stdout: Stream.fromQueue(stdout),
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+        });
+      }),
+    );
+    return { spawner, requests, silenced, killed: () => killed };
+  });
+
+/** A DotService whose Codex processes are the fake's. */
+const buildDotServiceOnFakeCodex = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]) =>
+  Layer.build(
+    DotService.layer.pipe(
+      Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+    ),
+  ).pipe(Effect.map((context) => Context.get(context, DotService.DotService)));
 
 const firstList = (dot: DotService.DotService["Service"]) =>
   Stream.runHead(dot.list).pipe(Effect.map(Option.getOrThrow));
@@ -370,5 +477,97 @@ it.effect("reconciles the thread's model when an update is retried after a lost 
 
     yield* update;
     assert.strictEqual(yield* modelOf(jeff.threadId!), "gpt-6-sol");
+  }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
+);
+
+it.effect("starts a call's realtime session with the Dot's voice", () =>
+  Effect.gen(function* () {
+    const codex = yield* makeFakeCodex();
+    const dot = yield* buildDotServiceOnFakeCodex(codex.spawner);
+    const jeff = yield* dot.create({ ...jeffSettings, voice: { voice: "maple" } });
+
+    const started = yield* dot.startCall({ dotId: jeff.id, sdp: "offer-sdp" });
+    yield* dot.stopCall({ sessionId: started.sessionId });
+
+    assert.strictEqual(started.sdp, "answer-sdp");
+    const realtimeStart = codex.requests.find(
+      (request) => request.method === "thread/realtime/start",
+    );
+    assert.strictEqual((realtimeStart?.params as { voice?: string } | undefined)?.voice, "maple");
+  }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
+);
+
+it.effect("fails the window's voice listing when Codex does not answer, and ends that Codex", () =>
+  Effect.gen(function* () {
+    const codex = yield* makeFakeCodex({ silentOn: "thread/realtime/listVoices" });
+    const dot = yield* buildDotServiceOnFakeCodex(codex.spawner);
+
+    const listing = yield* Effect.forkChild(Effect.flip(dot.voiceOptions({ dotId: null })));
+    // The clock moves once Codex holds the request, so the timeout is what ends the wait.
+    yield* Deferred.await(codex.silenced);
+    yield* TestClock.adjust("16 seconds");
+    const error = yield* Fiber.join(listing);
+
+    assert.strictEqual(error.reason, "codex-timeout");
+    assert.isAtLeast(codex.killed(), 1);
+  }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
+);
+
+it.effect("refuses a voice Codex does not list, and an effort or tier the model lacks", () =>
+  Effect.gen(function* () {
+    const codex = yield* makeFakeCodex();
+    const dot = yield* buildDotServiceOnFakeCodex(codex.spawner);
+    const refused = (voice: DotVoiceSettings) =>
+      dot.create({ ...jeffSettings, voice }).pipe(
+        Effect.flip,
+        Effect.map((error) => [error.reason, error.value]),
+      );
+
+    assert.deepStrictEqual(yield* refused({ voice: "nobody" }), ["unknown-voice", "nobody"]);
+    // gpt-6-luna offers efforts up to max, and the tiers default and priority.
+    assert.deepStrictEqual(yield* refused({ model: "gpt-6-luna", reasoningEffort: "ultra" }), [
+      "unknown-effort",
+      "ultra",
+    ]);
+    assert.deepStrictEqual(yield* refused({ model: "gpt-6-luna", serviceTier: "flex" }), [
+      "unknown-service-tier",
+      "flex",
+    ]);
+    assert.deepStrictEqual(yield* refused({ model: "gpt-0" }), ["unknown-model", "gpt-0"]);
+    const jeff = yield* dot.create(jeffSettings);
+    const update = yield* dot
+      .update({ ...jeffSettings, dotId: jeff.id, voice: { voice: "nobody" } })
+      .pipe(Effect.flip);
+    assert.strictEqual(update.reason, "unknown-voice");
+    assert.strictEqual(
+      (yield* firstList(dot)).filter((candidate) => candidate.name === "Jeff").length,
+      1,
+    );
+  }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
+);
+
+it.effect("clears a tier the Dot no longer sets from its thread when the model changes", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const dot = yield* buildDotService;
+    const jeff = yield* dot.create({
+      ...jeffSettings,
+      voice: { model: "gpt-6.2-sol", reasoningEffort: "high", serviceTier: "priority" },
+    });
+    const optionsOf = (threadId: ThreadId) =>
+      threads
+        .getThreadRecords(threadId, [])
+        .pipe(Effect.map(({ thread }) => thread.modelSelection));
+    assert.isTrue(
+      ((yield* optionsOf(jeff.threadId!)).options ?? []).some(
+        (option) => option.id === "serviceTier" && option.value === "priority",
+      ),
+    );
+
+    yield* dot.update({ ...jeffSettings, dotId: jeff.id, voice: { model: "gpt-6-luna" } });
+
+    const after = yield* optionsOf(jeff.threadId!);
+    assert.strictEqual(after.model, "gpt-6-luna");
+    assert.isFalse((after.options ?? []).some((option) => option.id === "serviceTier"));
   }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
 );

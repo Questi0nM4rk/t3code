@@ -218,6 +218,9 @@ function voiceSettingsFrom(
 function DotEditorForm(props: {
   readonly environmentId: EnvironmentId;
   readonly target: DotEditorTarget;
+  /** A save or delete runs; the dialog owns it, so it stays open until the outcome is shown. */
+  readonly busy: boolean;
+  readonly setBusy: (busy: boolean) => void;
   readonly onDone: () => void;
 }) {
   const gt = useGT();
@@ -229,7 +232,7 @@ function DotEditorForm(props: {
   const [personality, setPersonality] = useState(dot?.personality ?? "");
   const [voice, setVoice] = useState(dot?.voice.voice);
   const [picked, setPicked] = useState<ModelSelection | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, setBusy } = props;
   const [error, setError] = useState<string | null>(null);
   const providers = useEnvironmentProviders().get(props.environmentId) ?? [];
   const [options, setOptions] = useState<DotVoiceOptions | null>(null);
@@ -418,14 +421,24 @@ export function DotEditorDialog(props: {
   readonly openKey: number;
   readonly onOpenChange: (open: boolean) => void;
 }) {
+  const [busy, setBusy] = useState(false);
   return (
-    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+    <Dialog
+      open={props.open}
+      onOpenChange={(open) => {
+        // Escape, an outside click or the close button would lose a running save's outcome.
+        if (!open && busy) return;
+        props.onOpenChange(open);
+      }}
+    >
       <DialogPopup className="max-w-3xl" data-testid="dot-editor">
         {props.target === null ? null : (
           <DotEditorForm
             key={props.openKey}
             environmentId={props.environmentId}
             target={props.target}
+            busy={busy}
+            setBusy={setBusy}
             onDone={() => props.onOpenChange(false)}
           />
         )}

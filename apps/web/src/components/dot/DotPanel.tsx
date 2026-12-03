@@ -14,8 +14,8 @@ import { Button } from "../ui/button";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
 import {
   callDot,
+  callDotOf,
   hangUpDotCall,
-  pickDot,
   pickUpDotCall,
   useActiveDotStore,
   useDotCallStore,
@@ -239,9 +239,10 @@ export function DotPanel(props: {
   const openEditor = (target: DotEditorTarget) =>
     setEditor((current) => ({ open: true, key: current.key + 1, target }));
   const selected = props.dots.find((dot) => dot.id === props.selectedDotId);
-  // The Dot of the call, resolved as the call resolves it. A pick-up calls the first Dot, so idle
-  // rings show there; in a call they show on the Dot that reports them.
-  const callingDot = phase === "idle" ? undefined : pickDot(props.dots, props.callDotId);
+  // The Dot of the call, resolved as the call resolves it: no id yet asks for the first Dot. A call
+  // whose Dot was deleted has none, so no other Dot shows in it. A pick-up calls the first Dot, so
+  // idle rings show there; in a call they show on the Dot that reports them.
+  const callingDot = phase === "idle" ? undefined : callDotOf(props.dots, props.callDotId);
   const ringDotId = phase === "idle" ? props.dots[0]?.id : callingDot?.id;
   return (
     <div id={props.id} className="flex min-w-0 flex-col gap-1" data-testid="dot-panel">
@@ -282,7 +283,7 @@ export function DotPanel(props: {
             environmentId={props.environmentId}
             selected={dot.id === props.selectedDotId}
             inCall={dot.id === callingDot?.id}
-            blocked={callingDot !== undefined && dot.id !== callingDot.id}
+            blocked={phase !== "idle" && dot.id !== callingDot?.id}
             ringing={phase === "idle" && props.ringCount > 0 && dot.id === ringDotId}
             ringCount={dot.id === ringDotId ? props.ringCount : 0}
             relaying={props.relaying}

@@ -71,6 +71,14 @@ export function pickDot<D extends { readonly id: DotId }>(
   return dots.find((dot) => dot.id === dotId) ?? dots[0];
 }
 
+/** The Dot a call talks to: the first Dot while it has no id yet, none once that Dot is deleted. */
+export function callDotOf<D extends { readonly id: DotId }>(
+  dots: ReadonlyArray<D>,
+  callDotId: DotId | null,
+): D | undefined {
+  return callDotId === null ? dots[0] : dots.find((dot) => dot.id === callDotId);
+}
+
 const ICE_GATHERING_TIMEOUT_MS = 3_000;
 const CONNECT_TIMEOUT_MS = 15_000;
 const LEVEL_SAMPLE_MS = 100;

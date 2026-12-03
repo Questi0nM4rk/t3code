@@ -10,6 +10,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import {
+  callDotOf,
   hangUpDotCall,
   pickDot,
   pickUpDotCall,
@@ -92,7 +93,10 @@ export function DotFooterControl() {
   // A call shows the Dot it talks to; a waiting ring, the first Dot, which a pick-up calls;
   // otherwise the Dot clicked last. Until the list arrives, nothing is drawn in its place.
   const activeDot = pickDot(dots ?? [], activeDotId);
-  const shownDot = pickDot(dots ?? [], ringing ? null : (callDotId ?? activeDotId));
+  const shownDot =
+    phase === "idle"
+      ? pickDot(dots ?? [], ringing ? null : activeDotId)
+      : callDotOf(dots ?? [], callDotId);
   const navigate = useNavigate();
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens to right Shift on the window while a call is live, for push to talk
