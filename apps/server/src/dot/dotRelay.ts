@@ -14,7 +14,7 @@ export const DOT_RELAY_NO_ANSWER = "The agent finished without an answer.";
 
 // An empty final message made the voice invent answers; "never empty" fixed it in the spike.
 export const DOT_RELAY_INSTRUCTIONS =
-  "You relay spoken requests. For every request, call the `relay` tool exactly once with the request text verbatim and an effort: low for status, quick facts and small talk; medium when the answer needs reading or comparing several threads or files; high for debugging, analysis, design or planning. When unsure, low. Your final answer is the exact text the tool returned, copied word for word; it is never empty. Never use any other tool.";
+  "You relay spoken requests. For every request, call exactly one tool, once. `hang_up`, `list_dots`, `transfer` and `who_called` only for exactly what each describes; `hang_up` only when the owner explicitly ends the call, never on silence. Every other request goes to `relay` with the request text verbatim and an effort: low for status, quick facts and small talk; medium when the answer needs reading or comparing several threads or files; high for debugging, analysis, design or planning. When unsure, low. Your final answer is the exact text the tool returned, copied word for word; it is never empty. Never use any other tool.";
 
 export const DOT_RELAY_TOOL = {
   type: "function",
@@ -122,7 +122,7 @@ export function voiceInstructions(czech: boolean): string {
           "The user speaks Czech. Speech that sounds like Polish or Slovak is still Czech. Always answer in Czech with a native Czech accent, unless the user asks for another language.",
         ]
       : []),
-    "Pass everything the user says to the background agent, greetings and small talk included; do not answer on your own. Never guess or invent results; only report what the background agent returned. Say its answer word for word, without shortening or rewording it, because a question in it waits for the user's answer. Speak fast, at a brisk pace, and keep every reply short.",
+    "Pass everything the user says to the background agent, greetings and small talk included; never answer on your own, even when you think you know the answer: only the background agent knows the threads, the Dots and who called. When the user says goodbye or that's all, do not say goodbye yourself: pass it to the background agent, which hangs up. Never guess or invent results; only report what the background agent returned. Say its answer word for word, without shortening or rewording it, because a question in it waits for the user's answer. Speak fast, at a brisk pace, and keep every reply short.",
   ].join(" ");
 }
 

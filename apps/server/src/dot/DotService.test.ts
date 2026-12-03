@@ -3,10 +3,13 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  DOT_HANDOVER_MAX_LENGTH,
   type DotVoiceSettings,
+  type OrchestrationV2ConversationMessage,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  RunId,
   type ServerProviderModel,
   ThreadId,
 } from "@t3tools/contracts";
@@ -56,6 +59,7 @@ import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as DotService from "./DotService.ts";
 import { HiddenDotProjects } from "./dotThreads.ts";
+import { handoverLine } from "./dotVoiceTools.ts";
 // Recorded from a live dev server: the Codex provider's model snapshot, as the Dot reads it.
 import codexModels from "./fixtures/codex-models.json" with { type: "json" };
 // Recorded from `codex app-server` 0.173.0 (paths made neutral): initialize, listVoices, and a
@@ -64,6 +68,11 @@ import codexModels from "./fixtures/codex-models.json" with { type: "json" };
 import codexCall from "./fixtures/codex-call.json" with { type: "json" };
 import codexInitialize from "./fixtures/codex-initialize.json" with { type: "json" };
 import codexVoices from "./fixtures/codex-realtime-voices.json" with { type: "json" };
+// Recorded from `codex app-server` 0.173.0 under the dev server in a real voice run (each call's
+// realtime thread id made the one of codex-call.json, paths made neutral): the helper's tool calls,
+// a transfer followed by the helper's turn end and the voice's next line, appendText's answer, and
+// the voice's lines after a handover and after a ring report.
+import codexVoiceTools from "./fixtures/codex-voice-tools.json" with { type: "json" };
 
 const layerPlatformTest = Layer.merge(
   Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
@@ -220,7 +229,14 @@ const recordedAnswers: Record<string, unknown> = {
   "thread/start": codexCall.threadStart,
   "thread/realtime/start": codexCall.realtimeStart,
   "thread/realtime/stop": codexCall.realtimeStop,
+  "thread/realtime/appendText": codexVoiceTools.appendTextResult,
 };
+
+interface RecordedToolCall {
+  readonly id: number;
+  readonly method: string;
+  readonly params: object;
+}
 
 /**
  * A Codex app-server on stdio answering only recorded frames, and any other request with an error.
@@ -234,6 +250,21 @@ const makeFakeCodex = (options: { readonly silentOn?: string } = {}) =>
     const silenced = yield* Deferred.make<void>();
     let killed = 0;
     let down = false;
+    // The live call's process, for the requests Codex sends T3 during a call.
+    let callSend: ((frame: unknown) => Effect.Effect<boolean>) | null = null;
+    const toolAnswers = new Map<number, Deferred.Deferred<unknown>>();
+    let nextToolId = 1000;
+    const waiters: Array<{
+      readonly method: string;
+      readonly count: number;
+      readonly done: Deferred.Deferred<void>;
+    }> = [];
+    const checkWaiters = () => {
+      for (const waiter of waiters) {
+        const sent = requests.filter((request) => request.method === waiter.method).length;
+        if (sent >= waiter.count) Deferred.doneUnsafe(waiter.done, Effect.void);
+      }
+    };
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
     const spawner = ChildProcessSpawner.make(() =>
@@ -246,9 +277,20 @@ const makeFakeCodex = (options: { readonly silentOn?: string } = {}) =>
         let pending = "";
         const answer = (line: string) =>
           Effect.gen(function* () {
-            const frame = JSON.parse(line) as { id?: number; method: string; params?: unknown };
+            const frame = JSON.parse(line) as {
+              id?: number;
+              method?: string;
+              params?: unknown;
+              result?: unknown;
+            };
             if (frame.id === undefined) return;
+            if (frame.method === undefined) {
+              const waiting = toolAnswers.get(frame.id);
+              if (waiting !== undefined) yield* Deferred.succeed(waiting, frame.result);
+              return;
+            }
             requests.push({ method: frame.method, params: frame.params });
+            checkWaiters();
             if (frame.method === options.silentOn) {
               yield* Deferred.succeed(silenced, undefined);
               return;
@@ -262,7 +304,10 @@ const makeFakeCodex = (options: { readonly silentOn?: string } = {}) =>
                   }
                 : { id: frame.id, result },
             );
-            if (frame.method === "thread/realtime/start") yield* send(codexCall.realtimeSdp);
+            if (frame.method === "thread/realtime/start") {
+              callSend = send;
+              yield* send(codexCall.realtimeSdp);
+            }
           });
         const stop = Queue.end(stdout).pipe(Effect.andThen(Deferred.succeed(exited, undefined)));
         // As the platform's spawner does, the process ends with the scope that started it.
@@ -297,10 +342,43 @@ const makeFakeCodex = (options: { readonly silentOn?: string } = {}) =>
         });
       }),
     );
+    /**
+     * The call's helper calls a tool with a recorded `item/tool/call` frame, under a fresh request
+     * id; `args` replaces its arguments where a test needs other ones. The text T3 answers.
+     */
+    const callTool = (frame: RecordedToolCall, args?: unknown) =>
+      Effect.gen(function* () {
+        const id = nextToolId++;
+        const answer = yield* Deferred.make<unknown>();
+        toolAnswers.set(id, answer);
+        yield* callSend!({
+          ...frame,
+          id,
+          params: args === undefined ? frame.params : { ...frame.params, arguments: args },
+        });
+        const result = (yield* Deferred.await(answer)) as {
+          readonly contentItems: ReadonlyArray<{ readonly text: string }>;
+        };
+        return result.contentItems.map((item) => item.text).join("");
+      });
+    /** Codex sends the live call a recorded notification. */
+    const notify = (frame: unknown) => callSend!(frame).pipe(Effect.asVoid);
+    /** Waits until T3 sent `count` requests of `method`; their params, in order. */
+    const awaitRequests = (method: string, count: number) =>
+      Effect.gen(function* () {
+        const done = yield* Deferred.make<void>();
+        waiters.push({ method, count, done });
+        checkWaiters();
+        yield* Deferred.await(done);
+        return requests.filter((request) => request.method === method).map((r) => r.params);
+      });
     return {
       spawner,
       requests,
       silenced,
+      callTool,
+      notify,
+      awaitRequests,
       killed: () => killed,
       setDown: (next: boolean) => {
         down = next;
@@ -569,6 +647,269 @@ it.effect("lists the Dots for agents: the first personality line, and inCall dur
     assert.deepStrictEqual(during, entries(true));
     assert.deepStrictEqual(after, entries(false));
   }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
+);
+
+const recordedTools = codexVoiceTools.toolCalls;
+
+/** Moves the test clock a second at a time until the fiber is done, at most a minute. */
+const adjustUntilDone = <A, E>(fiber: Fiber.Fiber<A, E>) =>
+  Effect.gen(function* () {
+    for (let second = 0; second < 60; second++) {
+      if (fiber.pollUnsafe() !== undefined) break;
+      yield* TestClock.adjust("1 second");
+    }
+    return yield* Fiber.join(fiber);
+  });
+
+it.effect("the voice's hang_up answers goodbye and ends the call after its last line", () =>
+  Effect.gen(function* () {
+    const codex = yield* makeFakeCodex();
+    const dot = yield* buildDotServiceOnFakeCodex(codex.spawner);
+    const jeff = yield* dot.create(jeffSettings);
+    const inCall = dot.listForAgent.pipe(
+      Effect.map((dots) => dots.find((candidate) => candidate.id === jeff.id)!.inCall),
+    );
+    const started = yield* dot.startCall({ dotId: jeff.id, sdp: "offer-sdp" });
+    const events = yield* dot
+      .callEvents({ sessionId: started.sessionId })
+      .pipe(Stream.runCollect, Effect.forkChild);
+
+    assert.strictEqual(yield* codex.callTool(recordedTools.hang_up), "Bye.");
+    // The voice still says the goodbye.
+    assert.isTrue(yield* inCall);
+    yield* TestClock.adjust("15 seconds");
+
+    const closed = (yield* Fiber.join(events)).at(-1);
+    assert.deepStrictEqual(closed, { type: "closed", reason: "Hung up by the voice." });
+    assert.isFalse(yield* inCall);
+  }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
+);
+
+it.effect("ends a transferred call once the helper's turn ended and the voice said its line", () =>
+  Effect.gen(function* () {
+    const codex = yield* makeFakeCodex();
+    const dot = yield* buildDotServiceOnFakeCodex(codex.spawner);
+    const jeff = yield* dot.create(jeffSettings);
+    const [first] = yield* firstList(dot);
+    const started = yield* dot.startCall({ dotId: first!.id, sdp: "offer-sdp" });
+    const events = yield* dot
+      .callEvents({ sessionId: started.sessionId })
+      .pipe(Stream.runCollect, Effect.forkChild);
+    const { toolCall, turnCompleted, transcriptDone } = codexVoiceTools.lastLine;
+
+    assert.strictEqual(yield* codex.callTool(toolCall), "Transferring you to Jeff.");
+    // A line before the helper's turn ended is not the last one.
+    yield* codex.notify(transcriptDone);
+    yield* codex.notify(turnCompleted);
+    assert.isUndefined(events.pollUnsafe());
+    yield* codex.notify(transcriptDone);
+
+    // No clock moves: the call ends on the voice's line, not on the 15 s deadline.
+    assert.deepStrictEqual((yield* Fiber.join(events)).at(-1), {
+      type: "closed",
+      reason: "Transferred to Jeff.",
+      transfer: { dotId: jeff.id, handover: toolCall.params.arguments.handover },
+    });
+  }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
+);
+
+it.effect("the first end of a call wins whole: a later end keeps its reason and transfer", () =>
+  Effect.gen(function* () {
+    const codex = yield* makeFakeCodex();
+    const dot = yield* buildDotServiceOnFakeCodex(codex.spawner);
+    const jeff = yield* dot.create(jeffSettings);
+    const [first] = yield* firstList(dot);
+    const started = yield* dot.startCall({ dotId: first!.id, sdp: "offer-sdp" });
+    const events = yield* dot
+      .callEvents({ sessionId: started.sessionId })
+      .pipe(Stream.runCollect, Effect.forkChild);
+
+    yield* codex.callTool(recordedTools.transfer);
+    yield* codex.callTool(recordedTools.hang_up);
+    // The owner's client stops the call before the voice's last line.
+    yield* dot.stopCall({ sessionId: started.sessionId });
+
+    assert.deepStrictEqual((yield* Fiber.join(events)).at(-1), {
+      type: "closed",
+      reason: "Transferred to Jeff.",
+      transfer: { dotId: jeff.id, handover: recordedTools.transfer.params.arguments.handover },
+    });
+  }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
+);
+
+it.effect("the voice lists the Dots and refuses a transfer to an unknown Dot or itself", () =>
+  Effect.gen(function* () {
+    const codex = yield* makeFakeCodex();
+    const dot = yield* buildDotServiceOnFakeCodex(codex.spawner);
+    const jeff = yield* dot.create({ ...jeffSettings, personality: "You are Jeff.\nYou build." });
+    const [first] = yield* firstList(dot);
+    const started = yield* dot.startCall({ dotId: first!.id, sdp: "offer-sdp" });
+    const events = yield* dot
+      .callEvents({ sessionId: started.sessionId })
+      .pipe(Stream.runCollect, Effect.forkChild);
+    const { handover } = recordedTools.transfer.params.arguments;
+    const transferTo = (name: string) =>
+      codex.callTool(recordedTools.transfer, { dot: name, handover });
+
+    assert.strictEqual(
+      yield* codex.callTool(recordedTools.list_dots),
+      "The Dots: Dot (this one); Jeff: You are Jeff.",
+    );
+    assert.strictEqual(
+      yield* transferTo("Geoff"),
+      "There is no Dot named Geoff. The Dots are: Dot, Jeff.",
+    );
+    assert.strictEqual(yield* transferTo("dot"), "This is Dot already.");
+    // Refused transfers leave the call as it is.
+    yield* TestClock.adjust("15 seconds");
+    assert.isTrue((yield* dot.listForAgent).find((entry) => entry.id === first!.id)!.inCall);
+
+    assert.strictEqual(yield* transferTo(" JEFF "), "Transferring you to Jeff.");
+    yield* TestClock.adjust("15 seconds");
+
+    assert.deepStrictEqual((yield* Fiber.join(events)).at(-1), {
+      type: "closed",
+      reason: "Transferred to Jeff.",
+      transfer: { dotId: jeff.id, handover },
+    });
+  }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
+);
+
+it.effect("caps the handover the voice gives a transfer", () =>
+  Effect.gen(function* () {
+    const codex = yield* makeFakeCodex();
+    const dot = yield* buildDotServiceOnFakeCodex(codex.spawner);
+    yield* dot.create(jeffSettings);
+    const [first] = yield* firstList(dot);
+    const started = yield* dot.startCall({ dotId: first!.id, sdp: "offer-sdp" });
+    const events = yield* dot
+      .callEvents({ sessionId: started.sessionId })
+      .pipe(Stream.runCollect, Effect.forkChild);
+
+    yield* codex.callTool(recordedTools.transfer, {
+      dot: "Jeff",
+      handover: `  ${"a".repeat(400)}`,
+    });
+    yield* TestClock.adjust("15 seconds");
+
+    const closed = (yield* Fiber.join(events)).at(-1);
+    assert.strictEqual(
+      closed?.type === "closed" ? closed.transfer?.handover : undefined,
+      "a".repeat(DOT_HANDOVER_MAX_LENGTH),
+    );
+  }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
+);
+
+it.effect("the voice's who_called names only this Dot's rings", () =>
+  Effect.gen(function* () {
+    const codex = yield* makeFakeCodex();
+    const dot = yield* buildDotServiceOnFakeCodex(codex.spawner);
+    const jeff = yield* dot.create(jeffSettings);
+    const [first] = yield* firstList(dot);
+    const started = yield* dot.startCall({ dotId: first!.id, sdp: "offer-sdp" });
+
+    assert.strictEqual(yield* codex.callTool(recordedTools.who_called), "No thread called.");
+    yield* dot.ring({ dotId: jeff.id, threadId: ThreadId.make("thread-build"), message: "Built." });
+    yield* dot.ring({ dotId: first!.id, threadId: ThreadId.make("thread-docs"), message: "Docs." });
+
+    assert.strictEqual(
+      yield* codex.callTool(recordedTools.who_called),
+      'Waiting: "thread-docs": Docs.',
+    );
+    yield* dot.stopCall({ sessionId: started.sessionId });
+  }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
+);
+
+/**
+ * A DotService whose Dot thread answers every spoken message at once with `answer`, as its agent's
+ * run would: the relay sees a finished run whose last assistant message is `answer`.
+ */
+const buildDotServiceAnswering = (
+  spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
+  answer: string,
+) =>
+  Effect.gen(function* () {
+    const real = yield* ThreadManagementService.ThreadManagementService;
+    const runId = RunId.make("run-report");
+    const threads = ThreadManagementService.ThreadManagementService.of({
+      ...real,
+      sendToThread: () =>
+        Effect.succeed({
+          run: { id: runId },
+        } as ThreadManagementService.ThreadManagementSendResult),
+      waitForThread: (input) =>
+        Effect.succeed({ threadId: input.threadId, run: null, timedOut: false }),
+      // The relay reads the thread, then its messages; only the messages get the answer.
+      getThreadRecords: ((threadId: ThreadId, include: ReadonlyArray<"messages">) =>
+        real.getThreadRecords(threadId, include).pipe(
+          Effect.map((records) =>
+            include.includes("messages")
+              ? {
+                  ...records,
+                  messages: [
+                    ...records.messages,
+                    {
+                      role: "assistant",
+                      text: answer,
+                      runId,
+                    } as OrchestrationV2ConversationMessage,
+                  ],
+                }
+              : records,
+          ),
+        )) as typeof real.getThreadRecords,
+    });
+    return yield* Layer.build(
+      DotService.layer.pipe(
+        Layer.provide(Layer.succeed(ThreadManagementService.ThreadManagementService, threads)),
+        Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+      ),
+    ).pipe(Effect.map((context) => Context.get(context, DotService.DotService)));
+  });
+
+it.effect(
+  "a transferred call says the handover first, then the ring report, which who_called then names",
+  () =>
+    Effect.gen(function* () {
+      const codex = yield* makeFakeCodex();
+      const { handover, report } = codexVoiceTools;
+      const dot = yield* buildDotServiceAnswering(codex.spawner, report.text);
+      const jeff = yield* dot.create(jeffSettings);
+      yield* dot.ring({
+        dotId: jeff.id,
+        threadId: ThreadId.make("thread-build"),
+        message: "the build passed, ready to deploy",
+      });
+
+      const started = yield* dot.startCall({
+        dotId: jeff.id,
+        sdp: "offer-sdp",
+        handover: handover.handover,
+      });
+      const [first] = yield* adjustUntilDone(
+        yield* codex.awaitRequests("thread/realtime/appendText", 1).pipe(Effect.forkChild),
+      );
+      assert.deepStrictEqual(first, {
+        threadId: codexCall.threadStart.thread.id,
+        text: handoverLine(handover.handover),
+        role: "developer",
+      });
+      // The voice greets with the handover; only then does the report go.
+      yield* codex.notify(handover.transcriptDone);
+      const sent = yield* codex.awaitRequests("thread/realtime/appendText", 2);
+      assert.include((sent[1] as { readonly text: string }).text, report.text);
+      yield* codex.notify(report.transcriptDone);
+      yield* dot.rings.pipe(
+        Stream.filter((waiting) => waiting.length === 0),
+        Stream.runHead,
+      );
+
+      assert.strictEqual(
+        yield* codex.callTool(codexVoiceTools.toolCalls.who_called),
+        'Reported in this call: "thread-build": the build passed, ready to deploy',
+      );
+      yield* dot.stopCall({ sessionId: started.sessionId });
+    }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
 );
 
 it.effect("fails the window's voice listing when Codex does not answer, and ends that Codex", () =>

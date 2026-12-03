@@ -54,6 +54,17 @@
   line ("Pořád to zjišťuju." / "Still checking."). Measured from the end of a spoken question to
   the voice's first word: 5.6 s with the line at the `relay` call, 2.3 to 3.1 s from `turn/started`.
   Neither line claims an action; `delegationAckFiller` stays off.
+- Voice tools beside `relay`, answered by T3 at once from its own state, never relayed to the Dot
+  thread (`apps/server/src/dot/dotVoiceTools.ts`). Codex realtime v3 takes no tools for the voice
+  model itself: the voice hands each request to the helper, which picks one tool. `hang_up` ends
+  the call, only on the owner's explicit end. `list_dots` names the Dots. `who_called` names this
+  Dot's rings still waiting and those its voice reported in this call. `transfer` takes a Dot's
+  name (matched without case) and a handover; an unknown Dot or this Dot is refused with a spoken
+  reason. Hang-up and transfer end the call once the helper's turn ended and the voice said its
+  next line (or after 15 s); a transfer's `closed` event names the Dot and the handover, the
+  client calls that Dot at once with it, and that call hands the voice the handover as a developer
+  line 4 s after the answer, before any ring report, so the Dot speaks first. The handover never
+  enters the Dot's thread. No mute tool: the owner mutes.
 - Its look comes from `apps/web/src/dot-orb/`: a seeded blob with a face, light colours that keep
   7:1 contrast against the face, and an editor. The look is seeded from the Dot thread's id until
   each Dot stores its own.
@@ -66,8 +77,9 @@
 2. The T3 server starts its own Codex app-server client (same binary, home, launch args and env as
    the Codex instance; `initialize` with `capabilities.experimentalApi: true`), then:
    - `thread/start` `{ cwd, ephemeral: true, sandbox: "read-only", approvalPolicy: "never",
-     developerInstructions: RELAY, dynamicTools: [relay] }`, where `relay` takes
-     `{ text: string, effort: "low" | "medium" | "high" }`, both required;
+     developerInstructions: RELAY, dynamicTools: [relay, hang_up, list_dots, transfer,
+     who_called] }`, where `relay` takes `{ text: string, effort: "low" | "medium" | "high" }`,
+     both required;
    - `thread/realtime/start` `{ threadId, version: "v3", outputModality: "audio",
      transport: { type: "webrtc", sdp }, realtimeStartInstructions: VOICE }`;
    - the notification `thread/realtime/sdp` carries the answer (wait at most 30 s, else
@@ -94,11 +106,13 @@
 
 Instructions that worked in the spike:
 
-- RELAY: "You relay spoken requests. For every request, call the `relay` tool exactly once with the
-  request text verbatim and an effort: low for status, quick facts and small talk; medium when the
-  answer needs reading or comparing several threads or files; high for debugging, analysis, design
-  or planning. When unsure, low. Your final answer is the exact text the tool returned, copied word
-  for word; it is never empty. Never use any other tool."
+- RELAY: "You relay spoken requests. For every request, call exactly one tool, once. `hang_up`,
+  `list_dots`, `transfer` and `who_called` only for exactly what each describes; `hang_up` only
+  when the owner explicitly ends the call, never on silence. Every other request goes to `relay`
+  with the request text verbatim and an effort: low for status, quick facts and small talk; medium
+  when the answer needs reading or comparing several threads or files; high for debugging,
+  analysis, design or planning. When unsure, low. Your final answer is the exact text the tool
+  returned, copied word for word; it is never empty. Never use any other tool."
 - VOICE: "Speak the language the user speaks and keep it for the whole call. The user speaks Czech.
   Speech that sounds like Polish or Slovak is still Czech. Always answer in Czech with a native
   Czech accent, unless the user asks for another language. Pass everything the user says to the
