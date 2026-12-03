@@ -1,8 +1,8 @@
 import type { Dot, DotRing } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { ChevronDownIcon, ChevronUpIcon, PhoneOffIcon } from "lucide-react";
+import { ChevronUpIcon, PhoneOffIcon } from "lucide-react";
 import { T, useGT, Var } from "gt-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { dotCallView, dotList, dotRings } from "../../state/dot";
 import { usePrimaryEnvironmentId } from "../../state/environments";
@@ -53,7 +53,7 @@ function DotCallCaptions(props: { readonly view: DotCallView }) {
 
 /**
  * The active Dot in the sidebar footer: click to call, click again to mute, right Shift to talk.
- * The chevron opens the Dot panel above it.
+ * The chevron opens the Dot panel in its place.
  */
 export function DotFooterControl() {
   const gt = useGT();
@@ -65,6 +65,13 @@ export function DotFooterControl() {
   const activeDotId = useActiveDotStore((state) => state.dotId);
   const [panelOpen, setPanelOpen] = useState(false);
   const panelId = useId();
+  // Closing the pane hands focus back to the chevron that opened it.
+  const returnFocus = useRef(false);
+  const focusToggle = (element: HTMLButtonElement | null) => {
+    if (element === null || !returnFocus.current) return;
+    returnFocus.current = false;
+    element.focus();
+  };
   const { data: view } = useEnvironmentQuery<DotCallView, unknown>(
     environmentId !== null && sessionId !== null
       ? dotCallView({ environmentId, input: { sessionId } })
@@ -115,89 +122,98 @@ export function DotFooterControl() {
           ? gt("Unmute the Dot call")
           : gt("Mute the Dot call");
 
+  if (panelOpen && dots !== null && dotEnvironmentId !== null) {
+    return (
+      <DotPanel
+        id={panelId}
+        environmentId={dotEnvironmentId}
+        dots={dots}
+        selectedDotId={activeDot?.id ?? null}
+        callDotId={callDotId}
+        view={view}
+        ringCount={ringCount}
+        relaying={relaying}
+        onClose={() => {
+          returnFocus.current = true;
+          setPanelOpen(false);
+        }}
+      />
+    );
+  }
+
   return (
-    <div className="flex min-w-0 flex-col gap-2">
-      {panelOpen && dots !== null && dotEnvironmentId !== null ? (
-        <DotPanel
-          id={panelId}
-          environmentId={dotEnvironmentId}
-          dots={dots}
-          selectedDotId={activeDot?.id ?? null}
-          relaying={relaying}
-        />
-      ) : null}
-      <div className="flex items-center gap-2 px-2" data-testid="dot-footer">
-        {/* The orb is the control itself, so it is a plain button the primitive's icon sizing cannot shrink. */}
-        <button
-          type="button"
-          className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-          aria-label={label}
-          aria-pressed={live ? !muted : undefined}
-          data-ringing={ringing ? ringCount : undefined}
-          onClick={() =>
-            ringing
-              ? pickUpDotCall(dotEnvironmentId, (threadId) => {
-                  if (dotEnvironmentId === null) return;
-                  void navigate({
-                    to: "/$environmentId/$threadId",
-                    params: { environmentId: dotEnvironmentId, threadId },
-                  });
-                })
-              : toggleDotCall()
-          }
-        >
-          <span className="relative block">
-            {ringing ? (
-              <span
-                aria-hidden
-                className="absolute inset-0 rounded-full bg-primary/40 motion-safe:animate-ping"
-              />
-            ) : null}
-            <DotOrbLive look={shownDot?.look} relaying={relaying} size={DOT_ORB_SIZE} />
-            {/* The count also shows in a call, where a ring waits until the voice has said it. */}
-            {ringCount > 0 ? (
-              <span
-                aria-hidden
-                className="absolute -top-1 -right-1 flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-3xs leading-4 font-semibold text-primary-foreground tabular-nums"
-              >
-                {ringCount}
-              </span>
-            ) : null}
-          </span>
-        </button>
-        {phase === "idle" ? (
-          <p className="min-w-0 flex-1 truncate text-sm" data-testid="dot-footer-name">
-            {shownDot?.name}
-          </p>
-        ) : view === null ? (
-          <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{label}</p>
-        ) : (
-          <DotCallCaptions view={view} />
-        )}
-        {phase === "idle" ? null : (
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            aria-label={gt("Hang up the Dot call")}
-            title={gt("Hang up the Dot call")}
-            onClick={() => void hangUpDotCall()}
-          >
-            <PhoneOffIcon />
-          </Button>
-        )}
+    <div className="flex items-center gap-2 px-2" data-testid="dot-footer">
+      {/* The orb is the control itself, so it is a plain button the primitive's icon sizing cannot shrink. */}
+      <button
+        type="button"
+        className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        aria-label={label}
+        aria-pressed={live ? !muted : undefined}
+        data-ringing={ringing ? ringCount : undefined}
+        onClick={() =>
+          ringing
+            ? pickUpDotCall(dotEnvironmentId, (threadId) => {
+                if (dotEnvironmentId === null) return;
+                void navigate({
+                  to: "/$environmentId/$threadId",
+                  params: { environmentId: dotEnvironmentId, threadId },
+                });
+              })
+            : toggleDotCall()
+        }
+      >
+        <span className="relative block">
+          {ringing ? (
+            <span
+              aria-hidden
+              className="absolute inset-0 rounded-full bg-primary/40 motion-safe:animate-ping"
+            />
+          ) : null}
+          <DotOrbLive look={shownDot?.look} relaying={relaying} size={DOT_ORB_SIZE} />
+          {/* The count also shows in a call, where a ring waits until the voice has said it. */}
+          {ringCount > 0 ? (
+            <span
+              aria-hidden
+              className="absolute -top-1 -right-1 flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-3xs leading-4 font-semibold text-primary-foreground tabular-nums"
+            >
+              {ringCount}
+            </span>
+          ) : null}
+        </span>
+      </button>
+      {phase === "idle" ? (
+        <p className="min-w-0 flex-1 truncate text-sm" data-testid="dot-footer-name">
+          {shownDot?.name}
+        </p>
+      ) : view === null ? (
+        <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{label}</p>
+      ) : (
+        <DotCallCaptions view={view} />
+      )}
+      {phase === "idle" ? null : (
         <Button
           size="icon-xs"
           variant="ghost"
-          aria-label={panelOpen ? gt("Hide the Dots") : gt("Show the Dots")}
-          title={panelOpen ? gt("Hide the Dots") : gt("Show the Dots")}
-          aria-expanded={panelOpen}
-          aria-controls={panelId}
-          data-testid="dot-panel-toggle"
-          onClick={() => setPanelOpen((open) => !open)}
+          aria-label={gt("Hang up the Dot call")}
+          title={gt("Hang up the Dot call")}
+          onClick={() => void hangUpDotCall()}
         >
-          {panelOpen ? <ChevronDownIcon /> : <ChevronUpIcon />}
+          <PhoneOffIcon />
         </Button>
-      </div>
+      )}
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        aria-label={gt("Show the Dots")}
+        title={gt("Show the Dots")}
+        aria-expanded={false}
+        aria-controls={panelId}
+        data-testid="dot-panel-toggle"
+        ref={focusToggle}
+        onClick={() => setPanelOpen(true)}
+      >
+        <ChevronUpIcon />
+      </Button>
     </div>
   );
 }

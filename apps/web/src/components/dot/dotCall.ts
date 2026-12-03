@@ -249,7 +249,8 @@ async function startDotCall(
 ): Promise<void> {
   // Taken before the first await, so a hang-up during setup ends this attempt.
   const attempt = attempts.begin();
-  useDotCallStore.setState({ ...IDLE, phase: "connecting", environmentId });
+  // The wanted Dot from the start, so a pick-up while it connects opens the thread it goes to.
+  useDotCallStore.setState({ ...IDLE, phase: "connecting", environmentId, dotId: wantedDotId });
   const title = m(msg("Couldn't call the Dot"));
   const fail = (error: unknown) => {
     if (!attempt.isCurrent()) return;
@@ -403,13 +404,14 @@ export function toggleDotCall(environmentId: EnvironmentId | null = readPrimaryE
 }
 
 /**
- * A click on a Dot in the panel: it becomes the active Dot and is called. Its own call mutes and
- * unmutes, as the footer orb does; a call with another Dot is left as it is.
+ * A click on a Dot in the panel: it becomes the active Dot and is called; its own call mutes and
+ * unmutes, as the footer orb does. While another Dot's call connects or runs, the click does
+ * nothing.
  */
-export function callDot(dotId: DotId, environmentId = readPrimaryEnvironmentId()) {
-  useActiveDotStore.setState({ dotId });
+export function callDot(dotId: DotId, environmentId: EnvironmentId) {
   const call = useDotCallStore.getState();
   if (call.phase !== "idle" && call.dotId !== dotId) return;
+  useActiveDotStore.setState({ dotId });
   toggleDotCall(environmentId);
 }
 

@@ -5369,7 +5369,6 @@
   "0af8c44304dae43c": "Activar el micrófono de la llamada al Dot",
   "bd45c2281ad296ce": "Silenciar la llamada al Dot",
   "e2b98e122d0c24c3": "Colgar la llamada al Dot",
-  "331ffcad606c8deb": "Ocultar los Dots",
   "dfe7b5f40fa24b51": "Mostrar los Dots",
   "8845e93f6e15a10c": "Hablando (Mayús derecha)",
   "1dbf3c8f8996e12b": [
@@ -5380,8 +5379,14 @@
       "v": "v"
     }
   ],
+  "8536ed724d697f9b": "Contestar la llamada con {name}, {count} en espera",
   "5a4307bb8093754c": "Llamar a {name}",
-  "5ee0846b79482c4d": "Abrir el hilo de {name}",
+  "84eb5e49592c475b": "Llamando a {name}…",
+  "891e3af48b495559": "Activar el micrófono en la llamada con {name}",
+  "dfbd00ab5472b8dd": "Silenciar la llamada con {name}",
+  "1093c29aa1c5a9af": "Colgar la llamada con {name}",
+  "4ae06ef364082740": "{name}: {text}",
+  "331ffcad606c8deb": "Ocultar los Dots",
   "bd315c774fd74674": "Dots",
   "8894c454cffd4453": "El Dot funciona con Codex. Actívalo en Ajustes → Proveedores.",
   "8d1384a812b00e3a": "Permite que T3 Code use el micrófono e inténtalo de nuevo.",

@@ -5371,7 +5371,6 @@
   "0af8c44304dae43c": "Unmute the Dot call",
   "bd45c2281ad296ce": "Mute the Dot call",
   "e2b98e122d0c24c3": "Hang up the Dot call",
-  "331ffcad606c8deb": "Hide the Dots",
   "dfe7b5f40fa24b51": "Show the Dots",
   "8845e93f6e15a10c": "Talking (right Shift)",
   "1dbf3c8f8996e12b": [
@@ -5382,8 +5381,14 @@
       "v": "v"
     }
   ],
+  "8536ed724d697f9b": "Pick up the call with {name}, {count} waiting",
   "5a4307bb8093754c": "Call {name}",
-  "5ee0846b79482c4d": "Open {name}'s thread",
+  "84eb5e49592c475b": "Calling {name}…",
+  "891e3af48b495559": "Unmute {name}'s call",
+  "dfbd00ab5472b8dd": "Mute {name}'s call",
+  "1093c29aa1c5a9af": "Hang up {name}'s call",
+  "4ae06ef364082740": "{name}: {text}",
+  "331ffcad606c8deb": "Hide the Dots",
   "bd315c774fd74674": "Dots",
   "8894c454cffd4453": "The Dot runs on Codex. Enable it in Settings → Providers.",
   "8d1384a812b00e3a": "Allow microphone access for T3 Code and try again.",

@@ -5370,7 +5370,6 @@
   "0af8c44304dae43c": "Slå på ljudet i Dot-samtalet",
   "bd45c2281ad296ce": "Stäng av ljudet i Dot-samtalet",
   "e2b98e122d0c24c3": "Lägg på Dot-samtalet",
-  "331ffcad606c8deb": "Dölj Dots",
   "dfe7b5f40fa24b51": "Visa Dots",
   "8845e93f6e15a10c": "Pratar (höger Skift)",
   "1dbf3c8f8996e12b": [
@@ -5381,8 +5380,14 @@
       "v": "v"
     }
   ],
+  "8536ed724d697f9b": "Svara i samtalet med {name}, {count} väntar",
   "5a4307bb8093754c": "Ring {name}",
-  "5ee0846b79482c4d": "Öppna tråden för {name}",
+  "84eb5e49592c475b": "Ringer {name}…",
+  "891e3af48b495559": "Slå på ljudet i samtalet med {name}",
+  "dfbd00ab5472b8dd": "Stäng av ljudet i samtalet med {name}",
+  "1093c29aa1c5a9af": "Lägg på samtalet med {name}",
+  "4ae06ef364082740": "{name}: {text}",
+  "331ffcad606c8deb": "Dölj Dots",
   "bd315c774fd74674": "Dots",
   "8894c454cffd4453": "Dot körs på Codex. Aktivera det under Inställningar → Leverantörer.",
   "8d1384a812b00e3a": "Ge T3 Code åtkomst till mikrofonen och försök igen.",
