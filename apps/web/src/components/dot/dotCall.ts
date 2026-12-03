@@ -241,26 +241,26 @@ export async function hangUpDotCall(): Promise<void> {
   }
 }
 
-/** The Dot `pickDot` names for `dotId`; null asks for the first Dot. */
-async function dotIdToCall(environmentId: EnvironmentId, dotId: DotId | null): Promise<DotId> {
+function loadDots(environmentId: EnvironmentId) {
   const atom = dotList({ environmentId, input: {} });
   // The list is a live stream that keeps waiting, so its first value is taken, not a settled one.
-  const dots = await Effect.runPromise(
+  return Effect.runPromise(
     Effect.scoped(
       AtomRegistry.mount(appAtomRegistry, atom).pipe(
         Effect.andThen(AtomRegistry.getResult(appAtomRegistry, atom, { suspendOnWaiting: false })),
       ),
     ),
   );
-  const dot = pickDot(dots, dotId);
-  if (dot === undefined) throw new Error(m(msg("There is no Dot to call.")));
-  return dot.id;
 }
 
-/** `openThread` shows the Dot's thread once it exists, before the call connects. */
+/**
+ * `exact` calls only `wantedDotId`; otherwise `pickDot` chooses. `openThread` shows the Dot's
+ * thread once it exists, before the call connects.
+ */
 async function startDotCall(
   environmentId: EnvironmentId,
   wantedDotId: DotId | null,
+  exact: boolean,
   openThread?: (threadId: ThreadId) => void,
 ): Promise<void> {
   // Taken before the first await, so a hang-up during setup ends this attempt.
@@ -275,7 +275,12 @@ async function startDotCall(
   };
   let dotId: DotId;
   try {
-    dotId = await dotIdToCall(environmentId, wantedDotId);
+    const dots = await loadDots(environmentId);
+    const dot = exact
+      ? dots.find((candidate) => candidate.id === wantedDotId)
+      : pickDot(dots, wantedDotId);
+    if (dot === undefined) throw new Error(m(msg("There is no Dot to call.")));
+    dotId = dot.id;
   } catch (error) {
     fail(error);
     return;
@@ -421,7 +426,7 @@ export function toggleDotCall(environmentId: EnvironmentId | null = readDotEnvir
     reportNoEnvironment();
     return;
   }
-  void startDotCall(environmentId, useActiveDotStore.getState().dotId);
+  void startDotCall(environmentId, useActiveDotStore.getState().dotId, false);
 }
 
 /**
@@ -438,18 +443,28 @@ export function callDot(dotId: DotId, environmentId: EnvironmentId) {
 
 /**
  * Answers a Dot's waiting rings while no call runs: calls the Dot that owns them and opens its
- * thread. The server hears that Dot's rings at the call's start and has the Dot report them.
+ * thread. The server hears that Dot's rings at the call's start and has the Dot report them. A
+ * Dot that is no longer in the list is called by no one: the pick-up does nothing.
  */
-export function pickUpDotCall(
+export async function pickUpDotCall(
   environmentId: EnvironmentId | null,
   dotId: DotId,
   openThread: (threadId: ThreadId) => void,
-) {
+): Promise<void> {
   if (environmentId === null) {
     reportNoEnvironment();
     return;
   }
-  void startDotCall(environmentId, dotId, openThread);
+  let dots: ReadonlyArray<{ readonly id: DotId }>;
+  try {
+    dots = await loadDots(environmentId);
+  } catch (error) {
+    reportFailure(m(msg("Couldn't call the Dot")), error);
+    return;
+  }
+  if (!dots.some((dot) => dot.id === dotId)) return;
+  if (useDotCallStore.getState().phase !== "idle") return;
+  await startDotCall(environmentId, dotId, true, openThread);
 }
 
 /** Holding right Shift talks while the microphone is muted. */

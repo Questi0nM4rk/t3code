@@ -160,7 +160,7 @@ export function DotFooterControl() {
         data-ringing={ringing ? ringCount : undefined}
         onClick={() =>
           ringing && shownDot !== undefined
-            ? pickUpDotCall(dotEnvironmentId, shownDot.id, (threadId) => {
+            ? void pickUpDotCall(dotEnvironmentId, shownDot.id, (threadId) => {
                 if (dotEnvironmentId === null) return;
                 void navigate({
                   to: "/$environmentId/$threadId",

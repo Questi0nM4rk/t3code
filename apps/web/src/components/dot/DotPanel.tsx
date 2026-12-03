@@ -72,7 +72,7 @@ function DotTile(props: {
       return;
     }
     useActiveDotStore.setState({ dotId: props.dot.id });
-    pickUpDotCall(props.environmentId, props.dot.id, (threadId) => {
+    void pickUpDotCall(props.environmentId, props.dot.id, (threadId) => {
       void navigate({
         to: "/$environmentId/$threadId",
         params: { environmentId: props.environmentId, threadId },

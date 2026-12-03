@@ -718,11 +718,18 @@ const make = Effect.gen(function* () {
     readonly threadId: ThreadId;
     readonly message: string;
   }) {
-    const known = yield* current.pipe(Effect.mapError(setupFailed));
-    yield* find(known, input.dotId);
-    const dotThreadIds = known.flatMap((dot) => (dot.threadId === null ? [] : [dot.threadId]));
     const title = yield* titleOf(input.threadId).pipe(Effect.mapError(setupFailed));
-    return yield* ringQueue.call({ ...input, title, dotThreadIds });
+    // Under the Dot's lock, as `remove` deletes it and drops its rings, so no ring lands on a
+    // deleted Dot.
+    return yield* dotLocks.withLock(
+      input.dotId,
+      Effect.gen(function* () {
+        const known = yield* current.pipe(Effect.mapError(setupFailed));
+        yield* find(known, input.dotId);
+        const dotThreadIds = known.flatMap((dot) => (dot.threadId === null ? [] : [dot.threadId]));
+        return yield* ringQueue.call({ ...input, title, dotThreadIds });
+      }),
+    );
   });
 
   /** Sends one spoken request into the Dot thread and waits for that run's answer. */

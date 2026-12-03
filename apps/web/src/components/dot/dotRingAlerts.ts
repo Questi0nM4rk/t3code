@@ -33,8 +33,9 @@ export function ringMessageLine(message: string): string {
 
 /**
  * Toasts each new ring once, plus an OS notification under the thread's own tag when unfocused,
- * and closes both when the ring stops. Rings in the first list (a reload) or during a call are
- * left to the orb's count.
+ * and closes both when the ring stops. Rings in the first list (a reload), and rings to the Dot in
+ * a call, are left to the orb's count; a ring to another Dot during a call waits and is announced
+ * when the call ends, if it still waits.
  */
 export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: AnyRouter) {
   const announced = new Set<string>();
@@ -55,6 +56,10 @@ export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: 
   // A call with a Dot answers every ring of that Dot at once, so their alerts go once the call
   // knows its Dot.
   const stopCallWatch = useDotCallStore.subscribe((state, previous) => {
+    // The rings that waited through the call are announced now, if they still wait.
+    if (state.phase === "idle" && previous.phase !== "idle" && latest !== null) {
+      consider(latest.environmentId, latest.rings);
+    }
     if (state.phase === "idle" || state.dotId === null) return;
     if (previous.phase !== "idle" && previous.dotId === state.dotId) return;
     for (const [ringId, dotId] of ringDots) if (dotId === state.dotId) withdraw(ringId);
@@ -69,7 +74,7 @@ export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: 
     const pickUp = () => {
       withdraw(ring.id);
       if (useDotCallStore.getState().phase === "idle") {
-        pickUpDotCall(environmentId, ring.dotId, openThread);
+        void pickUpDotCall(environmentId, ring.dotId, openThread);
       }
     };
     // The ringing Dot, from the list the app already holds; an alert never waits for it.
@@ -131,10 +136,33 @@ export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: 
     }
   };
 
+  // The newest list, so the end of a call can announce the rings that waited through it.
+  let latest: {
+    readonly environmentId: EnvironmentId;
+    readonly rings: ReadonlyArray<DotRing>;
+  } | null = null;
+  /**
+   * Announces each ring not announced yet. During a call, a ring to the Dot in the call is left to
+   * the voice; a ring to another Dot, or while the call's Dot is not known yet, waits for the end.
+   */
+  const consider = (environmentId: EnvironmentId, rings: ReadonlyArray<DotRing>) => {
+    const call = useDotCallStore.getState();
+    for (const ring of rings) {
+      if (announced.has(ring.id)) continue;
+      if (call.phase !== "idle") {
+        if (call.dotId === ring.dotId) announced.add(ring.id);
+        continue;
+      }
+      announced.add(ring.id);
+      announce(environmentId, ring);
+    }
+  };
+
   let stopRings = () => {};
   const watch = (environmentId: EnvironmentId | null) => {
     stopRings();
     stopRings = () => {};
+    latest = null;
     if (environmentId === null) return;
     let seeded = false;
     stopRings = registry.subscribe(
@@ -143,17 +171,18 @@ export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: 
         // Before the first list and while reconnecting there is nothing new to announce.
         const rings = AsyncResult.getOrElse(result, () => null);
         if (rings === null) return;
+        latest = { environmentId, rings };
         const waiting = new Set(rings.map((ring) => ring.id));
         for (const ringId of new Set([...toasts.keys(), ...notifications.keys()])) {
           if (!waiting.has(ringId)) withdraw(ringId);
         }
-        const quiet = !seeded || useDotCallStore.getState().phase !== "idle";
-        seeded = true;
-        for (const ring of rings) {
-          if (announced.has(ring.id)) continue;
-          announced.add(ring.id);
-          if (!quiet) announce(environmentId, ring);
+        // The first list (a reload) is left to the orb's count.
+        if (!seeded) {
+          seeded = true;
+          for (const ring of rings) announced.add(ring.id);
+          return;
         }
+        consider(environmentId, rings);
       },
       { immediate: true },
     );
