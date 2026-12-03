@@ -276,7 +276,8 @@ export function DotPanel(props: {
       <div
         role="group"
         aria-label={gt("Dots")}
-        className="flex min-w-0 gap-1 overflow-x-auto pb-1"
+        // The scroll box clips: pt-3.5 and px-1 give a ringing tile's widest wave (1.9 times the orb) room.
+        className="flex min-w-0 gap-1 overflow-x-auto px-1 pt-3.5 pb-1"
         data-testid="dot-row"
       >
         {props.dots.map((dot) => (

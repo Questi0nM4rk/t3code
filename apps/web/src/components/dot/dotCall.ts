@@ -150,7 +150,15 @@ interface DotCallMeters {
   readonly mic: AnalyserNode;
 }
 
-const toLevel = (rms: number) => (rms < SPEECH_RMS ? 0 : Math.min(1, Math.round(rms * 40) / 10));
+/**
+ * The Dot's voice arrives quieter than the owner's microphone (measured in a real call: levels up
+ * to 0.3 against 0.7), so its level is lifted to span the same range and the orb speaks as visibly
+ * as it listens. Speech is still told by the raw `SPEECH_RMS`.
+ */
+const VOICE_LEVEL_GAIN = 2.3;
+
+const toLevel = (rms: number, gain: number) =>
+  rms < SPEECH_RMS ? 0 : Math.min(1, Math.round(rms * 40 * gain) / 10);
 
 /** Samples both voices at a low rate; follows them frame by frame only while someone speaks. */
 function startLevelMeter(meters: DotCallMeters): () => void {
@@ -158,15 +166,15 @@ function startLevelMeter(meters: DotCallMeters): () => void {
   let frame: number | null = null;
   let voiceHeardAt = Number.NEGATIVE_INFINITY;
   let micHeardAt = Number.NEGATIVE_INFINITY;
-  const read = (analyser: AnalyserNode) => {
+  const read = (analyser: AnalyserNode, gain: number) => {
     analyser.getFloatTimeDomainData(samples);
     let sum = 0;
     for (const sample of samples) sum += sample * sample;
-    return toLevel(Math.sqrt(sum / samples.length));
+    return toLevel(Math.sqrt(sum / samples.length), gain);
   };
   const publish = () => {
-    const voiceLevel = read(meters.voice);
-    const micLevel = read(meters.mic);
+    const voiceLevel = read(meters.voice, VOICE_LEVEL_GAIN);
+    const micLevel = read(meters.mic, 1);
     const now = performance.now();
     if (voiceLevel > 0) voiceHeardAt = now;
     if (micLevel > 0) micHeardAt = now;

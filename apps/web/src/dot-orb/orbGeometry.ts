@@ -130,7 +130,11 @@ export function faceShape(
   };
 }
 
-/** A made-up voice: bursts of syllables, 0 to 1, for the editor's preview. */
+/**
+ * A made-up voice: bursts of syllables, 0 to 1, for the editor's preview. In tenths, as the call's
+ * level meter gives them, so the preview moves as a call does.
+ */
 export function simulatedVoiceLevel(seconds: number): number {
-  return Math.max(0, Math.sin(seconds * 7) * 0.5 + Math.sin(seconds * 2.3) * 0.5) ** 1.5;
+  const level = Math.max(0, Math.sin(seconds * 7) * 0.5 + Math.sin(seconds * 2.3) * 0.5) ** 1.5;
+  return Math.round(level * 10) / 10;
 }

@@ -28,6 +28,22 @@ describe("dotOrbState", () => {
     });
   });
 
+  it("rings while a ring waits and no call runs", () => {
+    expect(dotOrbState({ ...live, phase: "idle", ringing: true })).toEqual({
+      state: "ringing",
+      level: 0,
+    });
+    expect(dotOrbState({ ...live, phase: "connecting", ringing: true }).state).toBe("idle");
+  });
+
+  it("shows the call, not the ring, while a call is live", () => {
+    expect(dotOrbState({ ...live, ringing: true }).state).toBe("idle");
+    expect(dotOrbState({ ...live, ringing: true, voiceActive: true, voiceLevel: 0.5 })).toEqual({
+      state: "speaking",
+      level: 0.5,
+    });
+  });
+
   it("speaks while the Dot's voice is audible, even over a running relay", () => {
     const voice = { voiceLevel: 0.4, voiceActive: true, micLevel: 0.3, micActive: true };
     expect(dotOrbState({ ...live, ...voice, relaying: true })).toEqual({
