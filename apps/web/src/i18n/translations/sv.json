@@ -5370,6 +5370,8 @@
   "0af8c44304dae43c": "Slå på ljudet i Dot-samtalet",
   "bd45c2281ad296ce": "Stäng av ljudet i Dot-samtalet",
   "e2b98e122d0c24c3": "Lägg på Dot-samtalet",
+  "331ffcad606c8deb": "Dölj Dots",
+  "dfe7b5f40fa24b51": "Visa Dots",
   "8845e93f6e15a10c": "Pratar (höger Skift)",
   "1dbf3c8f8996e12b": [
     "Arbetar med: ",
@@ -5379,8 +5381,12 @@
       "v": "v"
     }
   ],
+  "5a4307bb8093754c": "Ring {name}",
+  "5ee0846b79482c4d": "Öppna tråden för {name}",
+  "bd315c774fd74674": "Dots",
   "8894c454cffd4453": "Dot körs på Codex. Aktivera det under Inställningar → Leverantörer.",
   "8d1384a812b00e3a": "Ge T3 Code åtkomst till mikrofonen och försök igen.",
+  "6b24507481e0f8ef": "Det finns ingen Dot att ringa.",
   "61e0f23c37733db7": "Det gick inte att ringa Dot",
   "cbd8473db8e1e82f": "Röstsamtalet kopplades inte upp.",
   "05780a7d2cfae2ef": "Anslut till en miljö först.",

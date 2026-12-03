@@ -5371,6 +5371,8 @@
   "0af8c44304dae43c": "Unmute the Dot call",
   "bd45c2281ad296ce": "Mute the Dot call",
   "e2b98e122d0c24c3": "Hang up the Dot call",
+  "331ffcad606c8deb": "Hide the Dots",
+  "dfe7b5f40fa24b51": "Show the Dots",
   "8845e93f6e15a10c": "Talking (right Shift)",
   "1dbf3c8f8996e12b": [
     "Working on: ",
@@ -5380,8 +5382,12 @@
       "v": "v"
     }
   ],
+  "5a4307bb8093754c": "Call {name}",
+  "5ee0846b79482c4d": "Open {name}'s thread",
+  "bd315c774fd74674": "Dots",
   "8894c454cffd4453": "The Dot runs on Codex. Enable it in Settings → Providers.",
   "8d1384a812b00e3a": "Allow microphone access for T3 Code and try again.",
+  "6b24507481e0f8ef": "There is no Dot to call.",
   "61e0f23c37733db7": "Couldn't call the Dot",
   "cbd8473db8e1e82f": "The voice call did not connect.",
   "05780a7d2cfae2ef": "Connect to an environment first.",
