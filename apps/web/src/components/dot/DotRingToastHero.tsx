@@ -9,7 +9,8 @@ const RING_ORB_SIZE = 48;
 export function DotRingToastHero(props: { readonly name: string; readonly look: DotLook }) {
   const gt = useGT();
   return (
-    <div className="flex flex-col items-center gap-1 pb-1" data-testid="dot-ring-toast-hero">
+    // -mr-5 takes back the 20 px the toast's text column keeps free for the close button, so the hero centres on the toast.
+    <div className="-mr-5 flex flex-col items-center gap-1 pb-1" data-testid="dot-ring-toast-hero">
       <span className="sr-only">{gt("{name} is calling", { name: props.name })}</span>
       <span
         aria-hidden

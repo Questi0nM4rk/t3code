@@ -8,8 +8,17 @@ describe("ringMessageLine", () => {
     expect(ringMessageLine("a".repeat(81))).toBe(`${"a".repeat(79)}…`);
   });
 
-  it("makes one line and counts a character outside the basic plane once", () => {
+  it("makes one line", () => {
     expect(ringMessageLine("  two\n\nlines  ")).toBe("two lines");
-    expect(ringMessageLine("😀".repeat(81))).toBe(`${"😀".repeat(79)}…`);
+  });
+
+  it.each([
+    ["an emoji outside the basic plane", "😀"],
+    ["a ZWJ family emoji", "👨‍👩‍👧‍👦"],
+    ["a flag", "🇨🇿"],
+    ["a letter with a combining mark", "é"],
+  ])("counts %s as one character and never cuts inside it", (_name, grapheme) => {
+    expect(ringMessageLine(grapheme.repeat(80))).toBe(grapheme.repeat(80));
+    expect(ringMessageLine(grapheme.repeat(81))).toBe(`${grapheme.repeat(79)}…`);
   });
 });
