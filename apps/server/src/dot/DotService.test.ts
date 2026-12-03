@@ -8,7 +8,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProviderModel,
-  type ThreadId,
+  ThreadId,
 } from "@t3tools/contracts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -423,6 +423,42 @@ it.effect("keeps naming a deleted Dot's project and folder, also after a restart
   }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
 );
 
+it.effect("refuses a ring to a Dot deleted while the ring read its thread's title", () =>
+  Effect.gen(function* () {
+    const real = yield* ThreadManagementService.ThreadManagementService;
+    const reading = yield* Deferred.make<void>();
+    const gate = yield* Deferred.make<void>();
+    let armed = false;
+    const threads = ThreadManagementService.ThreadManagementService.of({
+      ...real,
+      getThreadTitles: (ids) =>
+        armed
+          ? Deferred.succeed(reading, undefined).pipe(
+              Effect.andThen(Deferred.await(gate)),
+              Effect.andThen(real.getThreadTitles(ids)),
+            )
+          : real.getThreadTitles(ids),
+    });
+    const dot = yield* Layer.build(
+      DotService.layer.pipe(
+        Layer.provide(Layer.succeed(ThreadManagementService.ThreadManagementService, threads)),
+      ),
+    ).pipe(Effect.map((context) => Context.get(context, DotService.DotService)));
+    const jeff = yield* dot.create(jeffSettings);
+
+    armed = true;
+    const ring = yield* dot
+      .ring({ dotId: jeff.id, threadId: ThreadId.make("thread-build"), message: "Done." })
+      .pipe(Effect.flip, Effect.forkChild);
+    yield* Deferred.await(reading);
+    yield* dot.remove({ dotId: jeff.id });
+    yield* Deferred.succeed(gate, undefined);
+
+    assert.strictEqual((yield* Fiber.join(ring)).reason, "not-found");
+    assert.deepStrictEqual(Option.getOrThrow(yield* Stream.runHead(dot.rings)), []);
+  }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
+);
+
 it.effect("its layer provides the Dots' projects to the thread lists", () =>
   Effect.gen(function* () {
     const context = yield* Layer.build(DotService.layer);
@@ -509,6 +545,29 @@ it.effect("starts a call's realtime session with the Dot's voice", () =>
       (request) => request.method === "thread/realtime/start",
     );
     assert.strictEqual((realtimeStart?.params as { voice?: string } | undefined)?.voice, "maple");
+  }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
+);
+
+it.effect("lists the Dots for agents: the first personality line, and inCall during its call", () =>
+  Effect.gen(function* () {
+    const codex = yield* makeFakeCodex();
+    const dot = yield* buildDotServiceOnFakeCodex(codex.spawner);
+    const jeff = yield* dot.create({ ...jeffSettings, personality: "  You are Jeff.\nYou build." });
+    const [first] = yield* firstList(dot);
+    const entries = (inCall: boolean) => [
+      { id: first!.id, name: "Dot", personality: "", inCall: false },
+      { id: jeff.id, name: "Jeff", personality: "You are Jeff.", inCall },
+    ];
+
+    const before = yield* dot.listForAgent;
+    const started = yield* dot.startCall({ dotId: jeff.id, sdp: "offer-sdp" });
+    const during = yield* dot.listForAgent;
+    yield* dot.stopCall({ sessionId: started.sessionId });
+    const after = yield* dot.listForAgent;
+
+    assert.deepStrictEqual(before, entries(false));
+    assert.deepStrictEqual(during, entries(true));
+    assert.deepStrictEqual(after, entries(false));
   }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
 );
 

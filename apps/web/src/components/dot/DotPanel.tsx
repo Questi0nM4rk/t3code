@@ -1,4 +1,4 @@
-import type { Dot, DotId, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { Dot, DotId, DotRing, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { ChevronDownIcon, PhoneOffIcon, PlusIcon } from "lucide-react";
@@ -42,9 +42,9 @@ function DotTile(props: {
   readonly inCall: boolean;
   /** Another Dot's call connects or runs, so a click does nothing. */
   readonly blocked: boolean;
-  /** The rings wait for this Dot's pick-up (the call is idle). */
+  /** This Dot's rings wait for its pick-up (the call is idle). */
   readonly ringing: boolean;
-  /** The ring count shows on this tile. */
+  /** How many rings wait for this Dot. */
   readonly ringCount: number;
   readonly relaying: boolean;
   readonly onEdit: () => void;
@@ -72,7 +72,7 @@ function DotTile(props: {
       return;
     }
     useActiveDotStore.setState({ dotId: props.dot.id });
-    pickUpDotCall(props.environmentId, (threadId) => {
+    void pickUpDotCall(props.environmentId, props.dot.id, (threadId) => {
       void navigate({
         to: "/$environmentId/$threadId",
         params: { environmentId: props.environmentId, threadId },
@@ -228,7 +228,7 @@ export function DotPanel(props: {
   readonly selectedDotId: DotId | null;
   readonly callDotId: DotId | null;
   readonly view: DotCallView | null;
-  readonly ringCount: number;
+  readonly rings: ReadonlyArray<DotRing>;
   readonly relaying: boolean;
   readonly onClose: () => void;
 }) {
@@ -243,10 +243,10 @@ export function DotPanel(props: {
     setEditor((current) => ({ open: true, key: current.key + 1, target }));
   const selected = props.dots.find((dot) => dot.id === props.selectedDotId);
   // The Dot of the call, resolved as the call resolves it: no id yet asks for the first Dot. A call
-  // whose Dot was deleted has none, so no other Dot shows in it. A pick-up calls the first Dot, so
-  // idle rings show there; in a call they show on the Dot that reports them.
+  // whose Dot was deleted has none, so no other Dot shows in it.
   const callingDot = phase === "idle" ? undefined : callDotOf(props.dots, props.callDotId);
-  const ringDotId = phase === "idle" ? props.dots[0]?.id : callingDot?.id;
+  // Each tile counts its own Dot's rings.
+  const ringCountOf = (dotId: DotId) => props.rings.filter((ring) => ring.dotId === dotId).length;
   return (
     <div id={props.id} className="flex min-w-0 flex-col gap-1" data-testid="dot-panel">
       <div className="flex items-center justify-between">
@@ -288,8 +288,8 @@ export function DotPanel(props: {
             selected={dot.id === props.selectedDotId}
             inCall={dot.id === callingDot?.id}
             blocked={phase !== "idle" && dot.id !== callingDot?.id}
-            ringing={phase === "idle" && props.ringCount > 0 && dot.id === ringDotId}
-            ringCount={dot.id === ringDotId ? props.ringCount : 0}
+            ringing={phase === "idle" && ringCountOf(dot.id) > 0}
+            ringCount={ringCountOf(dot.id)}
             relaying={props.relaying}
             onEdit={() => openEditor({ dot, look: dot.look })}
           />

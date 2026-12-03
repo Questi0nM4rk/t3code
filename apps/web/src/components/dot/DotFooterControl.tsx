@@ -88,15 +88,19 @@ export function DotFooterControl() {
   const { data: rings } = useEnvironmentQuery<ReadonlyArray<DotRing>, unknown>(
     dotEnvironmentId === null ? null : dotRings({ environmentId: dotEnvironmentId, input: {} }),
   );
-  const ringCount = rings?.length ?? 0;
-  const ringing = phase === "idle" && ringCount > 0;
-  // A call shows the Dot it talks to; a waiting ring, the first Dot, which a pick-up calls;
-  // otherwise the Dot clicked last. Until the list arrives, nothing is drawn in its place.
+  // A call shows the Dot it talks to; waiting rings, the Dot of the oldest one, which a pick-up
+  // calls; otherwise the Dot clicked last. Until the list arrives, nothing is drawn in its place.
   const activeDot = pickDot(dots ?? [], activeDotId);
+  const ringDot = (rings ?? [])
+    .map((ring) => dots?.find((dot) => dot.id === ring.dotId))
+    .find((dot) => dot !== undefined);
   const shownDot =
     phase === "idle"
-      ? pickDot(dots ?? [], ringing ? null : activeDotId)
+      ? (ringDot ?? pickDot(dots ?? [], activeDotId))
       : callDotOf(dots ?? [], callDotId);
+  // The count is the shown Dot's own.
+  const ringCount = (rings ?? []).filter((ring) => ring.dotId === shownDot?.id).length;
+  const ringing = phase === "idle" && ringCount > 0;
   const navigate = useNavigate();
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens to right Shift on the window while a call is live, for push to talk
@@ -135,7 +139,7 @@ export function DotFooterControl() {
         selectedDotId={activeDot?.id ?? null}
         callDotId={callDotId}
         view={view}
-        ringCount={ringCount}
+        rings={rings ?? []}
         relaying={relaying}
         onClose={() => {
           returnFocus.current = true;
@@ -155,8 +159,8 @@ export function DotFooterControl() {
         aria-pressed={live ? !muted : undefined}
         data-ringing={ringing ? ringCount : undefined}
         onClick={() =>
-          ringing
-            ? pickUpDotCall(dotEnvironmentId, (threadId) => {
+          ringing && shownDot !== undefined
+            ? void pickUpDotCall(dotEnvironmentId, shownDot.id, (threadId) => {
                 if (dotEnvironmentId === null) return;
                 void navigate({
                   to: "/$environmentId/$threadId",
