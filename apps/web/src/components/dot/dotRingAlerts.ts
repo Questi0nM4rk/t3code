@@ -3,19 +3,33 @@ import type { AnyRouter } from "@tanstack/react-router";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type { AtomRegistry } from "effect/reactivity";
 import { msg } from "gt-react";
+import { createElement } from "react";
 
 import { getClientSettings } from "../../hooks/useSettings";
 import { m } from "../../i18n/messages";
-import { dotRings } from "../../state/dot";
+import { dotList, dotRings } from "../../state/dot";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { hasDesktopNotifications, threadNotificationTag } from "../../threadNotifications";
 import { toastManager } from "../ui/toast";
-import { pickUpDotCall, useDotCallStore } from "./dotCall";
+import { pickDot, pickUpDotCall, useDotCallStore } from "./dotCall";
+import { DotRingToastHero } from "./DotRingToastHero";
 
 /** Long enough to reach the window from another app; the orb keeps ringing after it closes. */
 const RING_TOAST_MS = 30_000;
 
-const ringDescription = (ring: DotRing) => `${ring.title}: ${ring.message}`;
+const RING_MESSAGE_MAX = 80;
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** One line of the ring's words, at most `RING_MESSAGE_MAX` characters with the cut marked "…". */
+export function ringMessageLine(message: string): string {
+  const letters = Array.from(
+    graphemes.segment(message.replace(/\s+/g, " ").trim()),
+    (part) => part.segment,
+  );
+  return letters.length <= RING_MESSAGE_MAX
+    ? letters.join("")
+    : `${letters.slice(0, RING_MESSAGE_MAX - 1).join("")}…`;
+}
 
 /**
  * Toasts each new ring once, plus an OS notification under the thread's own tag when unfocused,
@@ -53,14 +67,32 @@ export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: 
       withdraw(ring.id);
       if (useDotCallStore.getState().phase === "idle") pickUpDotCall(environmentId, openThread);
     };
-    const title = m(msg("The Dot is calling"));
-    const description = ringDescription(ring);
+    // The Dot a pick-up calls, from the list the app already holds; an alert never waits for it.
+    const dot = pickDot(
+      AsyncResult.getOrElse(registry.get(dotList({ environmentId, input: {} })), () => []),
+      null,
+    );
+    const title =
+      dot === undefined
+        ? m(msg("The Dot is calling"))
+        : m(msg("{name} is calling", { name: dot.name }));
     const toastId = toastManager.add({
-      type: "info",
-      title,
-      description,
+      title: ring.title,
+      // One visual line, cut by the box; the text itself is capped too.
+      description: createElement(
+        "span",
+        { className: "block truncate" },
+        ringMessageLine(ring.message),
+      ),
       timeout: RING_TOAST_MS,
-      data: { hideCopyButton: true },
+      data: {
+        hideCopyButton: true,
+        hero:
+          dot === undefined
+            ? undefined
+            : createElement(DotRingToastHero, { name: dot.name, look: dot.look }),
+        actionLayout: "stacked-end",
+      },
       onRemove: () => {
         if (toasts.get(ring.id) === toastId) toasts.delete(ring.id);
       },
@@ -77,7 +109,6 @@ export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: 
     }
     try {
       const notification = new Notification(title, {
-        body: description,
         tag: threadNotificationTag(environmentId, ring.threadId),
       });
       notifications.set(ring.id, notification);

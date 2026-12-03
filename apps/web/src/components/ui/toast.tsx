@@ -40,6 +40,8 @@ export type ThreadToastData = {
   threadRef?: ScopedThreadRef | null;
   threadId?: ThreadId | null;
   leadingIcon?: ReactNode;
+  /** Content above the title, in place of the type's icon. */
+  hero?: ReactNode;
   tooltipStyle?: boolean;
   onClose?: (() => void) | undefined;
   dismissAfterVisibleMs?: number;
@@ -384,6 +386,7 @@ function ToastBodyContent({
           stackedActionLayout ? "pr-5" : "flex-1",
         )}
       >
+        {toastData?.hero}
         <div
           className={cn(
             "flex min-w-0 gap-2",
