@@ -231,6 +231,13 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --animate-stash-pulse-row: stash-pulse-row 1400ms;
   --animate-stash-pulse-row-alt: stash-pulse-row-alt 1400ms;
   --animate-stash-pulse-count: stash-pulse-count 1400ms step-start;
+  /* The Dot orb's states, a bit exaggerated so each reads at a glance. Compositor-only (scale,
+     opacity, rotate), so a row of breathing orbs costs no main-thread frame work. The ring beat
+     matches the gap between its waves (2.4s over three waves). */
+  --animate-orb-breathe: orb-breathe 4s ease-in-out infinite;
+  --animate-orb-ring: orb-ring 0.8s ease-out infinite;
+  --animate-orb-wave: orb-wave 2.4s ease-out infinite;
+  --animate-orb-spin: orb-spin 2.4s linear infinite;
   --color-warning-foreground: var(--warning-foreground);
   --color-warning: var(--warning);
   --color-warning-surface: var(--warning-surface);
@@ -358,6 +365,40 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     100% {
       opacity: 0;
       scale: 2;
+    }
+  }
+  @keyframes orb-breathe {
+    0%,
+    100% {
+      scale: 0.92;
+    }
+    50% {
+      scale: 1.08;
+    }
+  }
+  @keyframes orb-ring {
+    0%,
+    45%,
+    100% {
+      scale: 1;
+    }
+    20% {
+      scale: 1.14;
+    }
+  }
+  @keyframes orb-wave {
+    0% {
+      opacity: 0.8;
+      scale: 1;
+    }
+    100% {
+      opacity: 0;
+      scale: 1.9;
+    }
+  }
+  @keyframes orb-spin {
+    to {
+      rotate: 360deg;
     }
   }
 }

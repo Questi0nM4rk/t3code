@@ -102,16 +102,19 @@ function DotTile(props: {
         }}
       >
         <span className="relative block">
-          {props.ringing ? (
-            <span
-              aria-hidden
-              className="absolute inset-0 rounded-full bg-primary/40 motion-safe:animate-ping"
-            />
-          ) : null}
           {props.inCall ? (
-            <DotOrbLive look={props.dot.look} relaying={props.relaying} size={ROW_ORB_SIZE} />
+            <DotOrbLive
+              look={props.dot.look}
+              relaying={props.relaying}
+              ringing={false}
+              size={ROW_ORB_SIZE}
+            />
           ) : (
-            <DotOrb look={props.dot.look} state="idle" size={ROW_ORB_SIZE} />
+            <DotOrb
+              look={props.dot.look}
+              state={props.ringing ? "ringing" : "idle"}
+              size={ROW_ORB_SIZE}
+            />
           )}
           {props.ringCount > 0 ? (
             <span

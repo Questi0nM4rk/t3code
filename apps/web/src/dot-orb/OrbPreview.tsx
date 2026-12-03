@@ -7,10 +7,22 @@ import { DotOrb } from "./DotOrb";
 import { isVoicedState, simulatedVoiceLevel, type OrbState } from "./orbGeometry";
 import type { OrbLook } from "@t3tools/shared/orbLook";
 
-const ORB_STATES: readonly OrbState[] = ["idle", "listening", "thinking", "speaking", "muted"];
+const ORB_STATES: readonly OrbState[] = [
+  "idle",
+  "ringing",
+  "listening",
+  "thinking",
+  "speaking",
+  "muted",
+];
 const SMALL_SIZES = [32, 48] as const;
+/**
+ * The made-up voice changes as often as the call's level meter, so the orb's size eases between
+ * levels as in a call; a new level every frame would restart that easing before it moves.
+ */
+const VOICE_SAMPLE_MS = 100;
 
-// Own component so the frame-rate level state re-renders only the orbs, never the editor's sliders.
+// Own component so the level state re-renders only the orbs, never the editor's sliders.
 function SimulatedOrb({
   look,
   state,
@@ -23,14 +35,14 @@ function SimulatedOrb({
   size: number;
 }) {
   const [level, setLevel] = useState(0);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a requestAnimationFrame clock feeds the made-up voice; it runs only while the person has it switched on
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- an interval clock feeds the made-up voice; it runs only while the person has it switched on
   useEffect(() => {
     if (!simulating) return;
-    let frame = requestAnimationFrame(function tick(now) {
-      setLevel(simulatedVoiceLevel(now / 1000));
-      frame = requestAnimationFrame(tick);
-    });
-    return () => cancelAnimationFrame(frame);
+    const timer = setInterval(
+      () => setLevel(simulatedVoiceLevel(performance.now() / 1000)),
+      VOICE_SAMPLE_MS,
+    );
+    return () => clearInterval(timer);
   }, [simulating]);
   return <DotOrb level={simulating ? level : 0} look={look} size={size} state={state} />;
 }
@@ -40,10 +52,11 @@ export function OrbPreview({ look }: { look: OrbLook }) {
   const gt = useGT();
   const [state, setState] = useState<OrbState>("idle");
   const [simulating, setSimulating] = useState(false);
-  // The button stays pressed in Idle, Thinking and Muted, but no frame is asked for there.
+  // The button stays pressed in the states without a voice, but no frame is asked for there.
   const voiceRunning = simulating && isVoicedState(state);
   const stateLabels: Record<OrbState, string> = {
     idle: gt("Idle"),
+    ringing: gt("Ringing"),
     listening: gt("Listening"),
     thinking: gt("Thinking"),
     speaking: gt("Speaking"),

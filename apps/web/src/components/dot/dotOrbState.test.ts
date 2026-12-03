@@ -15,6 +15,7 @@ const live: DotOrbInput = {
   voiceActive: false,
   micActive: false,
   relaying: false,
+  ringing: false,
 };
 
 describe("dotOrbState", () => {

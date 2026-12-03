@@ -17,6 +17,8 @@ export interface DotOrbInput {
   readonly micActive: boolean;
   /** A spoken request is running in the Dot thread. */
   readonly relaying: boolean;
+  /** Rings wait for this Dot's pick-up. */
+  readonly ringing: boolean;
 }
 
 /** What the orb shows for the call right now, and the level that moves it. */
@@ -24,6 +26,7 @@ export function dotOrbState(input: DotOrbInput): {
   readonly state: OrbState;
   readonly level: number;
 } {
+  if (input.phase === "idle" && input.ringing) return { state: "ringing", level: 0 };
   if (input.phase !== "live") return { state: "idle", level: 0 };
   if (input.voiceActive) return { state: "speaking", level: input.voiceLevel };
   // Holding right Shift shows listening at once, so the owner sees the key took before speaking.

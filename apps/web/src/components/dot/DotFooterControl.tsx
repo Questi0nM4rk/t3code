@@ -167,13 +167,12 @@ export function DotFooterControl() {
         }
       >
         <span className="relative block">
-          {ringing ? (
-            <span
-              aria-hidden
-              className="absolute inset-0 rounded-full bg-primary/40 motion-safe:animate-ping"
-            />
-          ) : null}
-          <DotOrbLive look={shownDot?.look} relaying={relaying} size={DOT_ORB_SIZE} />
+          <DotOrbLive
+            look={shownDot?.look}
+            relaying={relaying}
+            ringing={ringing}
+            size={DOT_ORB_SIZE}
+          />
           {/* The count also shows in a call, where a ring waits until the voice has said it. */}
           {ringCount > 0 ? (
             <span
