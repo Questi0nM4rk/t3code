@@ -1,5 +1,5 @@
 import { T, useGT } from "gt-react";
-import { useId, useState, type CSSProperties } from "react";
+import { useId, useState, type CSSProperties, type ReactNode } from "react";
 
 import { Button } from "~/components/ui/button";
 import { ColorHueSlider, ColorSaturationValuePlane } from "~/components/ui/color-picker";
@@ -169,9 +169,12 @@ function BodyColorSection({
 export function OrbEditor({
   value,
   onChange,
+  children,
 }: {
   value: OrbLook;
   onChange: (look: OrbLook) => void;
+  /** The host's own fields, below the sliders, so the preview stays in view while they scroll too. */
+  children?: ReactNode;
 }) {
   const gt = useGT();
   const faceLabels: Record<OrbFaceKey, string> = {
@@ -185,7 +188,10 @@ export function OrbEditor({
 
   return (
     <div className="grid gap-6 md:grid-cols-[minmax(0,15rem)_minmax(0,1fr)]">
-      <OrbPreview look={value} />
+      {/* Two columns: the preview stays in view while the column beside it scrolls. */}
+      <div className="md:sticky md:top-0 md:self-start">
+        <OrbPreview look={value} />
+      </div>
       <div className="grid content-start gap-6">
         <Button variant="outline" onClick={() => onChange(generateOrbLook(randomSeed()))}>
           {gt("Generate")}
@@ -232,6 +238,7 @@ export function OrbEditor({
             />
           ))}
         </section>
+        {children}
       </div>
     </div>
   );

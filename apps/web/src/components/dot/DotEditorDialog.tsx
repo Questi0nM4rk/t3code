@@ -324,8 +324,7 @@ function DotEditorForm(props: {
         </DialogTitle>
       </DialogHeader>
       <DialogPanel>
-        <div className="grid gap-6">
-          <OrbEditor value={look} onChange={setLook} />
+        <OrbEditor value={look} onChange={setLook}>
           <div className="grid gap-2">
             <Label htmlFor={nameId}>
               <T>Name</T>
@@ -384,7 +383,7 @@ function DotEditorForm(props: {
               {error}
             </p>
           )}
-        </div>
+        </OrbEditor>
       </DialogPanel>
       <DialogFooter>
         {dot === null ? null : (
