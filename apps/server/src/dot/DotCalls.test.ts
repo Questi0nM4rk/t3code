@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { DotCallSessionId, DotId, type DotCallEvent } from "@t3tools/contracts";
+import { DotCallSessionId, type DotCallEvent } from "@t3tools/contracts";
 import type * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -20,8 +20,7 @@ const openCall = Effect.fn(function* (id: string, onClose: Effect.Effect<void> =
   return {
     call: {
       sessionId: DotCallSessionId.make(id),
-      dotId: DotId.make("dot"),
-      hangUp: Effect.void,
+      hangUp: Effect.succeed(true),
       scope,
       events,
     },

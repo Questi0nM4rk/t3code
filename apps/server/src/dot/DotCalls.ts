@@ -1,4 +1,4 @@
-import { type DotCallEvent, type DotCallSessionId, DotError, type DotId } from "@t3tools/contracts";
+import { type DotCallEvent, type DotCallSessionId, DotError } from "@t3tools/contracts";
 import type * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -15,9 +15,11 @@ const STILL_WORKING_AFTER = "8 seconds";
 
 export interface DotCall {
   readonly sessionId: DotCallSessionId;
-  readonly dotId: DotId;
-  /** Ends the call as the voice's `hang_up` does; the first end of a call wins. */
-  readonly hangUp: Effect.Effect<void>;
+  /**
+   * Ends the call as the voice's `hang_up` does. The first end of a call wins: false when an
+   * end was already claimed.
+   */
+  readonly hangUp: Effect.Effect<boolean>;
   /** Owns the Codex app-server and everything the call started; closing it ends the call. */
   readonly scope: Scope.Closeable;
   readonly events: Queue.Queue<DotCallEvent, Cause.Done>;
@@ -49,8 +51,6 @@ export const makeDotCalls = Effect.sync(() => {
       }),
     get: (sessionId: DotCallSessionId): DotCall | undefined =>
       current?.sessionId === sessionId ? current : undefined,
-    /** The live call with this Dot, if the one call is with it. */
-    ofDot: (dotId: DotId): DotCall | undefined => (current?.dotId === dotId ? current : undefined),
     stopAll: Effect.suspend(() => {
       const call = current;
       current = null;

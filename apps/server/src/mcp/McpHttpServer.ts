@@ -33,7 +33,7 @@ import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
-import { HiddenDotProjects } from "../dot/dotThreads.ts";
+import { DotThreadIds } from "../dot/dotThreads.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -303,23 +303,8 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
             Effect.orElseSucceed(() => undefined),
           ),
   });
-  // A thread stays in its project, so whether it is a Dot's thread never changes.
-  const hiddenDotProjects = yield* HiddenDotProjects;
-  const dotThreadOf = yield* Cache.make({
-    capacity: 1_000,
-    timeToLive: Duration.minutes(1),
-    lookup: (threadId: ThreadId): Effect.Effect<boolean> =>
-      Option.isNone(projections)
-        ? Effect.succeed(false)
-        : projections.value.getThreadShell(threadId).pipe(
-            Effect.flatMap((thread) =>
-              thread === null
-                ? Effect.succeed(false)
-                : hiddenDotProjects.pipe(Effect.map((hidden) => hidden.has(thread.projectId))),
-            ),
-            Effect.orElseSucceed(() => false),
-          ),
-  });
+  // Read in memory on every request: a Dot's own thread, never a thread it started.
+  const dotThreadIds = yield* DotThreadIds;
   const authenticateRequest = Effect.fn("McpHttpServer.authenticateRequest")(function* (
     request: HttpServerRequest.HttpServerRequest,
   ) {
@@ -358,7 +343,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         ? undefined
         : yield* Cache.get(forgeOfThread, limited.thread.threadId);
     const dotThread =
-      limited.thread === undefined ? false : yield* Cache.get(dotThreadOf, limited.thread.threadId);
+      limited.thread !== undefined && (yield* dotThreadIds).has(limited.thread.threadId);
     return {
       ...limited,
       linkedEnvironments,

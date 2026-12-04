@@ -1,4 +1,4 @@
-import type { OrchestrationV2ThreadShellSnapshot, ProjectId } from "@t3tools/contracts";
+import type { OrchestrationV2ThreadShellSnapshot, ProjectId, ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
@@ -9,6 +9,15 @@ import * as Effect from "effect/Effect";
 export const HiddenDotProjects = Context.Reference<Effect.Effect<ReadonlySet<ProjectId>>>(
   "t3/dot/HiddenDotProjects",
   { defaultValue: () => Effect.succeed(new Set<ProjectId>()) },
+);
+
+/**
+ * Every live Dot's own thread. `DotService.layer` provides it; `/mcp` shows the Dot-only tools to
+ * these threads alone, not to the threads a Dot starts in its project.
+ */
+export const DotThreadIds = Context.Reference<Effect.Effect<ReadonlySet<ThreadId>>>(
+  "t3/dot/DotThreadIds",
+  { defaultValue: () => Effect.succeed(new Set<ThreadId>()) },
 );
 
 /**
