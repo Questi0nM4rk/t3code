@@ -5,19 +5,18 @@ import { Button } from "~/components/ui/button";
 import { ColorHueSlider, ColorSaturationValuePlane } from "~/components/ui/color-picker";
 import { hexToHsv, hsvToHex, type HsvColor } from "~/lib/color";
 import { faceContrast, ORB_MIN_FACE_CONTRAST } from "@t3tools/shared/orbColor";
-import { randomSeed, setBulge, setFaceParam, setStopColor } from "./orbEdit";
+import { randomSeed, setFaceParam, setStopColor } from "./orbEdit";
 import {
   generateOrbLook,
-  ORB_BULGE_LIMIT,
-  ORB_BULGE_STEP,
   ORB_FACE_BOUNDS,
-  ORB_FACE_KEYS,
   orbLookProblems,
-  type OrbFaceKey,
   type OrbLook,
 } from "@t3tools/shared/orbLook";
 import { reconcilePickerColor, type PickerColor } from "./orbPicker";
 import { OrbPreview } from "./OrbPreview";
+
+const SLIDER_FACE_KEYS = ["eyeSize", "eyeRoundness"] as const;
+type SliderFaceKey = (typeof SLIDER_FACE_KEYS)[number];
 
 function OrbSlider({
   label,
@@ -173,24 +172,29 @@ export function OrbEditor({
 }: {
   value: OrbLook;
   onChange: (look: OrbLook) => void;
-  /** The host's own fields, below the sliders, so the preview stays in view while they scroll too. */
+  /** The host's own fields, below the editor's, so the preview stays in view while they scroll too. */
   children?: ReactNode;
 }) {
   const gt = useGT();
-  const faceLabels: Record<OrbFaceKey, string> = {
-    eyeSpacing: gt("Eye spacing"),
-    eyeHeight: gt("Eye height"),
+  // The shape points, the eyes' place and the mouth are dragged on the preview; these two have no
+  // natural drag.
+  const faceLabels: Record<SliderFaceKey, string> = {
     eyeSize: gt("Eye size"),
     eyeRoundness: gt("Eye roundness"),
-    mouthWidth: gt("Mouth width"),
-    mouthHeight: gt("Mouth height"),
   };
 
   return (
     <div className="grid gap-6 md:grid-cols-[minmax(0,15rem)_minmax(0,1fr)]">
       {/* Two columns: the preview stays in view while the column beside it scrolls. */}
-      <div className="md:sticky md:top-0 md:self-start">
-        <OrbPreview look={value} />
+      <div className="grid gap-3 md:sticky md:top-0 md:self-start">
+        <OrbPreview look={value} onChange={onChange} />
+        {orbLookProblems(value).length > 0 ? (
+          <p aria-live="polite" className="text-sm text-destructive-foreground">
+            {gt(
+              "The points are too even, so the shape is a circle. Move one point out and another in to apply.",
+            )}
+          </p>
+        ) : null}
       </div>
       <div className="grid content-start gap-6">
         <Button variant="outline" onClick={() => onChange(generateOrbLook(randomSeed()))}>
@@ -199,34 +203,9 @@ export function OrbEditor({
         <BodyColorSection look={value} onChange={onChange} />
         <section className="grid gap-2">
           <h3 className="font-medium text-sm">
-            <T>Shape</T>
-          </h3>
-          {value.bulge.map((bulge, i) => (
-            <OrbSlider
-              label={gt("Point {n}", { n: i + 1 })}
-              max={ORB_BULGE_LIMIT}
-              min={-ORB_BULGE_LIMIT}
-              // The points are an ordered ring; position is their identity.
-              // oxlint-disable-next-line react/no-array-index-key
-              key={i}
-              step={ORB_BULGE_STEP}
-              value={bulge}
-              onChange={(next) => onChange(setBulge(value, i, next))}
-            />
-          ))}
-          {orbLookProblems(value).length > 0 ? (
-            <p aria-live="polite" className="text-sm text-destructive-foreground">
-              {gt(
-                "The points are too even, so the shape is a circle. Move one point out and another in to apply.",
-              )}
-            </p>
-          ) : null}
-        </section>
-        <section className="grid gap-2">
-          <h3 className="font-medium text-sm">
             <T>Face</T>
           </h3>
-          {ORB_FACE_KEYS.map((key) => (
+          {SLIDER_FACE_KEYS.map((key) => (
             <OrbSlider
               label={faceLabels[key]}
               max={ORB_FACE_BOUNDS[key].max}
