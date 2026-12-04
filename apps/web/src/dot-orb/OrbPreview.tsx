@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Button } from "~/components/ui/button";
 import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
 import { DotOrb } from "./DotOrb";
+import { OrbHandles } from "./OrbHandles";
 import { isVoicedState, simulatedVoiceLevel, type OrbState } from "./orbGeometry";
 import type { OrbLook } from "@t3tools/shared/orbLook";
 
@@ -23,11 +24,13 @@ function SimulatedOrb({
   state,
   simulating,
   size,
+  still = false,
 }: {
   look: OrbLook;
   state: OrbState;
   simulating: boolean;
   size: number;
+  still?: boolean;
 }) {
   const [level, setLevel] = useState(0);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a requestAnimationFrame clock feeds the made-up voice; it runs only while the person has it switched on
@@ -39,11 +42,22 @@ function SimulatedOrb({
     });
     return () => cancelAnimationFrame(frame);
   }, [simulating]);
-  return <DotOrb level={simulating ? level : 0} look={look} size={size} state={state} />;
+  return (
+    <DotOrb level={simulating ? level : 0} look={look} size={size} state={state} still={still} />
+  );
 }
 
-/** The live preview: a large Dot, two small ones, a state switch and a made-up voice. */
-export function OrbPreview({ look }: { look: OrbLook }) {
+/**
+ * The live preview: a large Dot to edit by dragging, two small ones, a state switch and a made-up
+ * voice. While the large Dot is edited it rests, idle and still, so the handles stay on its parts.
+ */
+export function OrbPreview({
+  look,
+  onChange,
+}: {
+  look: OrbLook;
+  onChange: (look: OrbLook) => void;
+}) {
   const gt = useGT();
   const [state, setState] = useState<OrbState>("idle");
   const [simulating, setSimulating] = useState(false);
@@ -61,7 +75,17 @@ export function OrbPreview({ look }: { look: OrbLook }) {
   return (
     <div className="flex flex-col items-center gap-4">
       <div className="flex w-full flex-col items-center gap-4 rounded-xl bg-muted/50 p-6">
-        <SimulatedOrb look={look} simulating={voiceRunning} size={160} state={state} />
+        <OrbHandles look={look} size={160} onChange={onChange}>
+          {(editing) => (
+            <SimulatedOrb
+              look={look}
+              simulating={voiceRunning && !editing}
+              size={160}
+              state={editing ? "idle" : state}
+              still={editing}
+            />
+          )}
+        </OrbHandles>
         <div className="flex items-end gap-4">
           {SMALL_SIZES.map((size) => (
             <SimulatedOrb

@@ -3,9 +3,11 @@ import type { OrbFace } from "@t3tools/shared/orbLook";
 export type OrbState = "idle" | "ringing" | "listening" | "thinking" | "speaking" | "muted";
 
 /** Radius of the resting body in the drawing's own units. */
-const ORB_RADIUS = 40;
+export const ORB_RADIUS = 40;
 /** The drawing spans -ORB_VIEW to ORB_VIEW: a full wobble of the largest bulge still fits. */
 export const ORB_VIEW = 50;
+/** The ends of the resting smile sit this far below the middle, as a fraction of the radius. */
+export const MOUTH_Y = 0.17;
 
 /** How far the voice level pushes a point out or in, as a fraction of the radius. */
 const WOBBLE = 0.14;
@@ -36,12 +38,17 @@ export function voiceScale(level: number): number {
   return 1 + normalizeLevel(level) * VOICE_SWELL;
 }
 
+/** The direction of point `i` of `n`, in radians: point 0 is at the top, the rest go clockwise. */
+export function pointAngle(i: number, n: number): number {
+  return (i / n) * Math.PI * 2 - Math.PI / 2;
+}
+
 /** Closed Catmull-Rom curve through the points, as cubic Béziers: smooth, no corners. */
 export function blobPath(bulge: readonly number[], rawLevel: number, seconds: number): string {
   const level = normalizeLevel(rawLevel);
   const n = bulge.length;
   const points = bulge.map((b, i) => {
-    const angle = (i / n) * Math.PI * 2 - Math.PI / 2;
+    const angle = pointAngle(i, n);
     const wobble =
       level * WOBBLE * Math.sin(seconds * (POINT_SPEED[i] ?? 2) + (POINT_PHASE[i] ?? 0));
     const r = ORB_RADIUS * (1 + b + wobble);
@@ -118,7 +125,7 @@ export function faceShape(
   } else {
     mouth = {
       kind: "smile",
-      d: `M${fixed(-w)},${fixed(0.17 * R)} Q0,${fixed(0.17 * R + face.mouthHeight * R)} ${fixed(w)},${fixed(0.17 * R)}`,
+      d: `M${fixed(-w)},${fixed(MOUTH_Y * R)} Q0,${fixed(MOUTH_Y * R + face.mouthHeight * R)} ${fixed(w)},${fixed(MOUTH_Y * R)}`,
       strokeWidth: stroke,
     };
   }

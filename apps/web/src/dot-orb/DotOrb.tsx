@@ -21,6 +21,8 @@ export type DotOrbProps = {
   level?: number;
   /** Width and height in pixels. */
   size: number;
+  /** Settles at its resting size and stays there, so the editor's handles stay on the parts. */
+  still?: boolean;
 };
 
 const nowSeconds = () => performance.now() / 1000;
@@ -85,7 +87,7 @@ function startFrameLoop(paint: (seconds: number) => void): () => void {
  * the body and eases the size after it, without React renders. Only HTML boxes move, so the
  * compositor runs it; reduced motion keeps every orb still.
  */
-export function DotOrb({ look, state, level = 0, size }: DotOrbProps) {
+export function DotOrb({ look, state, level = 0, size, still = false }: DotOrbProps) {
   const gradientId = useId();
   const sizeRef = useRef<HTMLSpanElement>(null);
   const bodyRef = useRef<SVGPathElement>(null);
@@ -118,14 +120,14 @@ export function DotOrb({ look, state, level = 0, size }: DotOrbProps) {
       return;
     }
     box.animate([{ scale: from }, { scale: 1 }], { duration: SETTLE_MS, easing: "ease-out" });
-    const pulse = STATE_PULSE[sizeMode];
+    const pulse = still ? undefined : STATE_PULSE[sizeMode];
     if (pulse === undefined) return;
     box.animate(pulse.keyframes, {
       duration: pulse.duration,
       delay: SETTLE_MS,
       iterations: Number.POSITIVE_INFINITY,
     });
-  }, [sizeMode, reducedMotion, sizeRef]);
+  }, [sizeMode, still, reducedMotion, sizeRef]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a requestAnimationFrame loop is an outside clock; it exists only while the voice is audible
   useEffect(() => {
