@@ -1,5 +1,13 @@
 import { useGT } from "gt-react";
-import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
 
 import { cn } from "~/lib/utils";
 import {
@@ -16,11 +24,27 @@ import { MOUTH_Y, ORB_RADIUS, ORB_VIEW, pointAngle } from "./orbGeometry";
  * drawn orb (a point moves about 6 px each way on 160 px), so the range takes about 70 px of drag.
  */
 const DRAG_GAIN = 6;
+/**
+ * The mouth handle sits this far along the drawn smile (a quadratic from corner to corner), so it
+ * follows both the width and the depth and stays clear of the eye handles at every bound.
+ */
+const MOUTH_HANDLE_T = 0.75;
 
 type Handle =
   | { readonly kind: "point"; readonly index: number }
   | { readonly kind: "eye"; readonly side: -1 | 1 }
   | { readonly kind: "mouth" };
+
+type Drag = {
+  readonly pointerId: number;
+  readonly x: number;
+  readonly y: number;
+  readonly start: OrbLook;
+  /** The last look handed to `onChange`, and the one waiting for the next frame. */
+  shown: OrbLook;
+  pending: OrbLook | null;
+  frame: number | null;
+};
 
 /** `base` with the handle's part moved by `x` and `y`, in fractions of the radius, screen axes. */
 function shifted(base: OrbLook, handle: Handle, x: number, y: number): OrbLook {
@@ -46,6 +70,23 @@ function shifted(base: OrbLook, handle: Handle, x: number, y: number): OrbLook {
   }
 }
 
+/** The values the handle edits, to tell whether a move changed anything. */
+function edited(look: OrbLook, handle: Handle): readonly number[] {
+  switch (handle.kind) {
+    case "point":
+      return [look.bulge[handle.index] ?? 0];
+    case "eye":
+      return [look.face.eyeSpacing, look.face.eyeHeight];
+    case "mouth":
+      return [look.face.mouthWidth, look.face.mouthHeight];
+  }
+}
+
+const sameEdit = (a: OrbLook, b: OrbLook, handle: Handle) => {
+  const before = edited(b, handle);
+  return edited(a, handle).every((v, i) => v === before[i]);
+};
+
 /** One arrow key press: a point steps out (up, right) or in (down, left); a face part steps that way. */
 function nudged(look: OrbLook, handle: Handle, sx: number, sy: number): OrbLook {
   if (handle.kind === "point") {
@@ -70,8 +111,14 @@ function handleAt(look: OrbLook, handle: Handle): { x: number; y: number } {
     }
     case "eye":
       return { x: handle.side * face.eyeSpacing * ORB_RADIUS, y: face.eyeHeight * ORB_RADIUS };
-    case "mouth":
-      return { x: face.mouthWidth * ORB_RADIUS, y: MOUTH_Y * ORB_RADIUS };
+    case "mouth": {
+      // The smile is M(-w, y0) Q(0, y0 + h) (w, y0): at t its point is (w(2t - 1), y0 + 2t(1 - t)h).
+      const t = MOUTH_HANDLE_T;
+      return {
+        x: face.mouthWidth * (2 * t - 1) * ORB_RADIUS,
+        y: (MOUTH_Y + 2 * t * (1 - t) * face.mouthHeight) * ORB_RADIUS,
+      };
+    }
   }
 }
 
@@ -84,9 +131,9 @@ const ARROWS: Record<string, readonly [number, number]> = {
 
 /**
  * Handles on the large preview orb: each shape point drags in and out, each eye drags sideways
- * (spacing, both eyes) and up and down, the mouth's corner drags its width and its depth. The
- * handles show while the orb is hovered, focused or dragged; `children` gets that as `editing`, so
- * the orb holds still under them.
+ * (spacing, both eyes) and up and down, the mouth drags its width and its depth. The handles show
+ * while the orb is hovered, used from the keyboard or dragged; `children` gets that as `editing`,
+ * so the orb holds still under them.
  */
 export function OrbHandles({
   look,
@@ -100,11 +147,22 @@ export function OrbHandles({
   children: (editing: boolean) => ReactNode;
 }) {
   const gt = useGT();
+  const hintId = useId();
   const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
+  // Keyboard use only: a handle a pointer focused does not keep the orb still once the pointer leaves.
+  const [keyboard, setKeyboard] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const drag = useRef<{ pointerId: number; x: number; y: number; start: OrbLook } | null>(null);
-  const editing = hovered || focused || dragging;
+  const drag = useRef<Drag | null>(null);
+  const editing = hovered || keyboard || dragging;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a drag's frame request is an outside clock; it must not fire after the handles are gone
+  useEffect(
+    () => () => {
+      const frame = drag.current?.frame;
+      if (frame != null) cancelAnimationFrame(frame);
+    },
+    [drag],
+  );
 
   const pixelsPerUnit = size / (2 * ORB_VIEW);
   // A pixel of drag in fractions of the radius.
@@ -115,6 +173,11 @@ export function OrbHandles({
     { kind: "eye", side: 1 },
     { kind: "mouth" },
   ];
+  const twoAxis = gt("Two-axis slider");
+  const hints = {
+    eye: gt("Left and Right change the spacing, Up and Down the height"),
+    mouth: gt("Left and Right change the width, Up and Down the depth"),
+  };
 
   const describe = (handle: Handle) => {
     const face = look.face;
@@ -152,7 +215,20 @@ export function OrbHandles({
     }
   };
 
-  const endDrag = () => {
+  const flush = (current: Drag) => {
+    current.frame = null;
+    if (current.pending === null) return;
+    current.shown = current.pending;
+    current.pending = null;
+    onChange(current.shown);
+  };
+
+  // Only the pointer that started the drag ends it; the last position is never dropped.
+  const endDrag = (pointerId: number) => {
+    const current = drag.current;
+    if (current === null || current.pointerId !== pointerId) return;
+    if (current.frame !== null) cancelAnimationFrame(current.frame);
+    flush(current);
     drag.current = null;
     setDragging(false);
   };
@@ -167,14 +243,18 @@ export function OrbHandles({
             event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)
           )
         )
-          setFocused(false);
+          setKeyboard(false);
       }}
-      // Keyboard focus only: a handle focused by a drag must not keep the orb still after it.
-      onFocus={(event) => setFocused(event.target.matches(":focus-visible"))}
+      onFocus={(event) => setKeyboard(event.target.matches(":focus-visible"))}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => setHovered(false)}
     >
       {children(editing)}
+      {Object.entries(hints).map(([kind, hint]) => (
+        <span className="sr-only" id={`${hintId}-${kind}`} key={kind}>
+          {hint}
+        </span>
+      ))}
       {handles.map((handle) => {
         const at = handleAt(look, handle);
         const { label, min, max, now, text } = describe(handle);
@@ -186,15 +266,20 @@ export function OrbHandles({
                 ? "eye-left"
                 : "eye-right"
               : "mouth";
+        const twoAxes = handle.kind !== "point";
         return (
           <div
+            aria-describedby={twoAxes ? `${hintId}-${handle.kind}` : undefined}
             aria-label={label}
+            aria-roledescription={twoAxes ? twoAxis : undefined}
             aria-valuemax={max}
             aria-valuemin={min}
             aria-valuenow={now}
             aria-valuetext={text}
             className={cn(
-              "absolute flex size-5 -translate-x-1/2 -translate-y-1/2 cursor-grab touch-none items-center justify-center rounded-full outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:cursor-grabbing",
+              "absolute flex -translate-x-1/2 -translate-y-1/2 cursor-grab touch-none items-center justify-center rounded-full outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:cursor-grabbing",
+              // The mouth's hit box is smaller, so it never reaches an eye's.
+              handle.kind === "mouth" ? "size-4" : "size-5",
               editing ? "opacity-100" : "opacity-0",
             )}
             data-orb-handle={key}
@@ -206,39 +291,49 @@ export function OrbHandles({
             }}
             tabIndex={0}
             onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => {
+              setKeyboard(true);
               const arrow = ARROWS[event.key];
               if (arrow === undefined) return;
               event.preventDefault();
               onChange(nudged(look, handle, arrow[0], arrow[1]));
             }}
-            onLostPointerCapture={endDrag}
-            onPointerCancel={endDrag}
+            onLostPointerCapture={(event) => endDrag(event.pointerId)}
+            onPointerCancel={(event) => endDrag(event.pointerId)}
             onPointerDown={(event: PointerEvent<HTMLDivElement>) => {
-              if (event.button !== 0) return;
+              // One drag at a time: a second finger does not take the first one's handle.
+              if (event.button !== 0 || drag.current !== null) return;
               event.preventDefault();
               event.currentTarget.setPointerCapture(event.pointerId);
               event.currentTarget.focus();
+              setKeyboard(false);
               drag.current = {
                 pointerId: event.pointerId,
                 x: event.clientX,
                 y: event.clientY,
                 start: look,
+                shown: look,
+                pending: null,
+                frame: null,
               };
               setDragging(true);
             }}
             onPointerMove={(event: PointerEvent<HTMLDivElement>) => {
-              const from = drag.current;
-              if (from === null || from.pointerId !== event.pointerId) return;
-              onChange(
-                shifted(
-                  from.start,
-                  handle,
-                  (event.clientX - from.x) * perPixel,
-                  (event.clientY - from.y) * perPixel,
-                ),
+              const current = drag.current;
+              if (current === null || current.pointerId !== event.pointerId) return;
+              const next = shifted(
+                current.start,
+                handle,
+                (event.clientX - current.x) * perPixel,
+                (event.clientY - current.y) * perPixel,
               );
+              // Most moves stay inside one step: nothing to render.
+              if (sameEdit(next, current.pending ?? current.shown, handle)) return;
+              current.pending = next;
+              if (current.frame === null) {
+                current.frame = requestAnimationFrame(() => flush(current));
+              }
             }}
-            onPointerUp={endDrag}
+            onPointerUp={(event) => endDrag(event.pointerId)}
           >
             <span
               className={cn(
