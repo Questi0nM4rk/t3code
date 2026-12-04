@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { DotCallSessionId, type DotCallEvent } from "@t3tools/contracts";
+import { DotCallSessionId, DotId, type DotCallEvent } from "@t3tools/contracts";
 import type * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -17,7 +17,16 @@ const openCall = Effect.fn(function* (id: string, onClose: Effect.Effect<void> =
   const scope = yield* Scope.make();
   yield* Scope.addFinalizer(scope, onClose.pipe(Effect.andThen(Ref.set(closed, true))));
   const events = yield* Queue.unbounded<DotCallEvent, Cause.Done>();
-  return { call: { sessionId: DotCallSessionId.make(id), scope, events }, closed };
+  return {
+    call: {
+      sessionId: DotCallSessionId.make(id),
+      dotId: DotId.make("dot"),
+      hangUp: Effect.void,
+      scope,
+      events,
+    },
+    closed,
+  };
 });
 
 describe("makeDotCalls", () => {

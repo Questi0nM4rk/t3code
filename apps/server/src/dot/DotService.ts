@@ -223,6 +223,11 @@ export class DotService extends Context.Service<
     readonly startCall: (input: DotCallStartInput) => Effect.Effect<DotCallStartResult, DotError>;
     readonly stopCall: (input: DotCallSessionInput) => Effect.Effect<void>;
     readonly callEvents: (input: DotCallSessionInput) => Stream.Stream<DotCallEvent, DotError>;
+    /**
+     * A Dot's own thread ends that Dot's live call, as the voice's `hang_up` does: after the
+     * voice's next line. `no-call` when the Dot is on no call.
+     */
+    readonly hangUp: (threadId: ThreadId) => Effect.Effect<"hanging-up" | "no-call", DotError>;
     /** Every Dot as an agent picks one: the first line of its personality, and its live call. */
     readonly listForAgent: Effect.Effect<
       ReadonlyArray<{
@@ -821,7 +826,36 @@ const make = Effect.gen(function* () {
         Effect.logInfo("Dot call ended", { sessionId, reason: ending?.reason ?? null }),
       ),
     );
-    yield* calls.begin({ sessionId, scope, events });
+    // The voice's lines and the helper's turn ends, in the order Codex sent them.
+    const callSignals = yield* PubSub.unbounded<"said" | "turn-done">();
+    // Hang-up and transfer claim the end at once, then end the call once the voice said the
+    // helper's answer: the end of the helper's turn, then the voice's next line; or after
+    // LAST_LINE_TIMEOUT. The signals are subscribed before the tool answers, so none is missed.
+    // A later end request finds the end claimed and changes nothing.
+    const endAfterLastLine = Effect.fn("DotService.endAfterLastLine")(function* (
+      reason: string,
+      transfer?: DotCallTransfer,
+    ) {
+      if (!(yield* claimEnd(reason, transfer))) return;
+      const signals = yield* PubSub.subscribe(callSignals).pipe(Scope.provide(scope));
+      yield* Stream.fromSubscription(signals).pipe(
+        Stream.dropWhile((signal) => signal !== "turn-done"),
+        Stream.filter((signal) => signal === "said"),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.timeoutOption(LAST_LINE_TIMEOUT),
+        Effect.andThen(stopCall),
+        Effect.forkIn(scope),
+      );
+    });
+    yield* calls.begin({
+      sessionId,
+      dotId: dot.id,
+      // The Dot's own thread hangs up through `t3_dot_hang_up`, the same end as the voice's.
+      hangUp: endAfterLastLine("Hung up by the Dot."),
+      scope,
+      events,
+    });
     yield* Effect.logInfo("Dot call started", { sessionId, voice: dot.voice.voice ?? null });
 
     const setup = Effect.gen(function* () {
@@ -859,8 +893,6 @@ const make = Effect.gen(function* () {
       );
       // What the voice said, so the pick-up knows its report was spoken.
       const voiceSaid = yield* PubSub.unbounded<string>();
-      // The voice's lines and the helper's turn ends, in the order Codex sent them.
-      const callSignals = yield* PubSub.unbounded<"said" | "turn-done">();
       yield* client.handleServerNotification("thread/realtime/transcript/done", (payload) =>
         payload.role === "assistant"
           ? emit({ type: "transcript.done", role: "assistant", text: payload.text }).pipe(
@@ -920,26 +952,6 @@ const make = Effect.gen(function* () {
       const toolLines = voiceToolLines(czech);
       const answered = (text: string) =>
         Effect.succeed({ success: true, contentItems: [{ type: "inputText" as const, text }] });
-      // Hang-up and transfer claim the end at once, then end the call once the voice said the
-      // helper's answer: the end of the helper's turn, then the voice's next line; or after
-      // LAST_LINE_TIMEOUT. The signals are subscribed before the tool answers, so none is missed.
-      // A later end request finds the end claimed and changes nothing.
-      const endAfterLastLine = Effect.fn("DotService.endAfterLastLine")(function* (
-        reason: string,
-        transfer?: DotCallTransfer,
-      ) {
-        if (!(yield* claimEnd(reason, transfer))) return;
-        const signals = yield* PubSub.subscribe(callSignals).pipe(Scope.provide(scope));
-        yield* Stream.fromSubscription(signals).pipe(
-          Stream.dropWhile((signal) => signal !== "turn-done"),
-          Stream.filter((signal) => signal === "said"),
-          Stream.take(1),
-          Stream.runDrain,
-          Effect.timeoutOption(LAST_LINE_TIMEOUT),
-          Effect.andThen(stopCall),
-          Effect.forkIn(scope),
-        );
-      });
       // Registered before the realtime session starts, the only source of tool calls. The voice
       // tools are answered from T3's own state and never wait on Codex.
       yield* client.handleServerRequest("item/tool/call", (payload) => {
@@ -1150,6 +1162,17 @@ const make = Effect.gen(function* () {
 
   const stopCall = (input: DotCallSessionInput) => calls.stop(input.sessionId);
 
+  const hangUp = Effect.fn("DotService.hangUp")(function* (threadId: ThreadId) {
+    const known = yield* current.pipe(Effect.mapError(setupFailed));
+    const dot = known.find((candidate) => candidate.threadId === threadId);
+    if (dot === undefined) return yield* new DotError({ reason: "not-found" });
+    const call = calls.ofDot(dot.id);
+    if (call === undefined) return "no-call" as const;
+    yield* Effect.logInfo("Dot thread tool: hang_up", { sessionId: call.sessionId });
+    yield* call.hangUp;
+    return "hanging-up" as const;
+  });
+
   const callEvents = (input: DotCallSessionInput): Stream.Stream<DotCallEvent, DotError> => {
     const call = calls.get(input.sessionId);
     return call === undefined
@@ -1169,6 +1192,7 @@ const make = Effect.gen(function* () {
     startCall,
     stopCall,
     callEvents,
+    hangUp,
     listForAgent,
     ring,
     rings,
