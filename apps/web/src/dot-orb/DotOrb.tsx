@@ -59,8 +59,12 @@ const STATE_PULSE: Partial<Record<OrbState, { keyframes: Keyframe[]; duration: n
 /** A wave leaves the ringing orb every 0.8 s, with each beat: each wave's offset into its 2.4 s cycle. */
 const RING_WAVE_DELAYS = [0, -0.8, -1.6];
 
-/** How far into its breath each Dot starts, from its seed, so Dots side by side never breathe as one. */
-const breathOffsetMs = (seed: number, duration: number) => ((seed % 1000) / 1000) * duration;
+/**
+ * How far into its breath each Dot is, from its seed (a uint32, as `generateOrbLook` stores it), so
+ * Dots side by side never breathe as one: 0 up to just under one breath.
+ */
+const breathOffsetMs = (seed: number, duration: number) =>
+  (((seed >>> 0) % 1000) / 1000) * duration;
 
 const readScale = (element: HTMLElement) => {
   const scale = getComputedStyle(element).scale;
@@ -125,14 +129,25 @@ export function DotOrb({ look, state, level = 0, size, still = false }: DotOrbPr
       box.style.scale = String(from);
       return;
     }
-    box.animate([{ scale: from }, { scale: 1 }], { duration: SETTLE_MS, easing: "ease-out" });
+    const settle = box.animate([{ scale: from }, { scale: 1 }], {
+      duration: SETTLE_MS,
+      easing: "ease-out",
+    });
     const pulse = still ? undefined : STATE_PULSE[sizeMode];
     if (pulse === undefined) return;
+    // The breath starts at once, mid-cycle, multiplied onto the settle.
+    const breath = sizeMode === "idle";
     box.animate(pulse.keyframes, {
       duration: pulse.duration,
-      delay: SETTLE_MS + (sizeMode === "idle" ? breathOffsetMs(seed, pulse.duration) : 0),
+      delay: breath ? -breathOffsetMs(seed, pulse.duration) : SETTLE_MS,
       iterations: Number.POSITIVE_INFINITY,
+      composite: breath ? "add" : "replace",
     });
+    // The settle then starts from the orb's size over the breath's size now, so the two multiply
+    // to the size the orb had: no jump.
+    if (breath && settle.effect instanceof KeyframeEffect) {
+      settle.effect.setKeyframes([{ scale: (from * from) / readScale(box) }, { scale: 1 }]);
+    }
   }, [sizeMode, still, reducedMotion, seed, sizeRef]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a requestAnimationFrame loop is an outside clock; it exists only while the voice is audible

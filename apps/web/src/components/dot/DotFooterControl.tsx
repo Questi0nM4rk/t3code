@@ -89,17 +89,14 @@ export function DotFooterControl() {
   const { data: activeDotId } = useEnvironmentQuery<DotId | null, unknown>(
     dotEnvironmentId === null ? null : dotActive({ environmentId: dotEnvironmentId, input: {} }),
   );
-  // A call shows the Dot it talks to (the Active Dot while a call to it picks it); waiting rings,
-  // the Dot of the oldest one, which a pick-up calls; otherwise the Active Dot. Until the list
-  // arrives, nothing is drawn in its place.
+  // A call shows the Dot it talks to; waiting rings, the Dot of the oldest one, which a pick-up
+  // calls; otherwise the Active Dot. Until the list arrives, nothing is drawn in its place.
   const activeDot = dots?.find((dot) => dot.id === activeDotId);
   const ringDot = (rings ?? [])
     .map((ring) => dots?.find((dot) => dot.id === ring.dotId))
     .find((dot) => dot !== undefined);
   const shownDot =
-    phase === "idle"
-      ? (ringDot ?? activeDot)
-      : dots?.find((dot) => dot.id === (callDotId ?? activeDotId));
+    phase === "idle" ? (ringDot ?? activeDot) : dots?.find((dot) => dot.id === callDotId);
   // The count is the shown Dot's own.
   const ringCount = (rings ?? []).filter((ring) => ring.dotId === shownDot?.id).length;
   const ringing = phase === "idle" && ringCount > 0;
@@ -139,7 +136,7 @@ export function DotFooterControl() {
         environmentId={dotEnvironmentId}
         dots={dots}
         selectedDotId={activeDot?.id ?? null}
-        callDotId={callDotId ?? activeDotId ?? null}
+        callDotId={callDotId}
         view={view}
         rings={rings ?? []}
         onClose={() => {

@@ -88,6 +88,8 @@ const SPEECH_HOLD_MS = 600;
 
 interface ActiveCall {
   readonly pc: RTCPeerConnection;
+  /** The connection failed: the end of the call leaves the failed badge on its Dot. */
+  failed: boolean;
   readonly mic: MediaStreamTrack;
   readonly audio: HTMLAudioElement;
   readonly audioContext: AudioContext;
@@ -228,9 +230,9 @@ function releaseCall(call: ActiveCall) {
 export async function hangUpDotCall(): Promise<void> {
   attempts.cancel();
   const call = active;
-  const { environmentId, sessionId, failedDotId } = useDotCallStore.getState();
+  const { environmentId, sessionId } = useDotCallStore.getState();
   active = null;
-  useDotCallStore.setState({ ...IDLE, failedDotId });
+  useDotCallStore.setState(IDLE);
   if (call !== null) releaseCall(call);
   if (environmentId !== null && sessionId !== null) {
     await runAtomCommand(
@@ -271,6 +273,9 @@ async function startDotCall(
   openThread?: (threadId: ThreadId) => void,
   handover?: string,
 ): Promise<void> {
+  // A call that connects or runs ends first, so no peer connection, microphone or server session
+  // outlives it; the server's newer start closes the older one too.
+  if (active !== null || useDotCallStore.getState().phase !== "idle") void hangUpDotCall();
   // Taken before the first await, so a hang-up during setup ends this attempt.
   const attempt = attempts.begin();
   // The wanted Dot from the start, so a pick-up while it connects opens the thread it goes to.
@@ -344,6 +349,7 @@ async function startDotCall(
     audio,
     audioContext,
     stopLevel: startLevelMeter(meters),
+    failed: false,
     unsubscribe: () => {},
     talkHeld: false,
   };
@@ -358,11 +364,12 @@ async function startDotCall(
     if (useDotCallStore.getState().reconnecting !== reconnecting) {
       useDotCallStore.setState({ reconnecting });
     }
-    if (pc.connectionState === "failed") useDotCallStore.setState({ failedDotId: dotId });
+    if (pc.connectionState === "failed") call.failed = true;
     if (pc.connectionState !== "failed" && pc.connectionState !== "closed") return;
     const { sessionId } = useDotCallStore.getState();
     if (sessionId === null) {
       void hangUpDotCall();
+      if (call.failed) useDotCallStore.setState({ failedDotId: dotId });
       return;
     }
     void runAtomCommand(
@@ -417,6 +424,7 @@ async function startDotCall(
       const view = AsyncResult.getOrElse(result, () => null);
       if (!(result._tag === "Failure" || view?.closed === true) || active !== call) return;
       void hangUpDotCall();
+      if (call.failed) useDotCallStore.setState({ failedDotId: dotId });
       const transfer = view?.transfer ?? null;
       if (transfer !== null) {
         void startDotCall(environmentId, transfer.dotId, undefined, transfer.handover);
@@ -464,7 +472,13 @@ export function toggleDotCall(environmentId: EnvironmentId | null = readDotEnvir
     reportNoEnvironment();
     return;
   }
-  void startDotCall(environmentId, null);
+  // The Active Dot as this click finds it, so a later click on another Dot cannot change whom this
+  // call dials; null only before the Active Dot has arrived, and then the call reads it.
+  const activeDotId = AsyncResult.getOrElse(
+    appAtomRegistry.get(dotActive({ environmentId, input: {} })),
+    () => null,
+  );
+  void startDotCall(environmentId, activeDotId);
 }
 
 /**
@@ -500,7 +514,7 @@ export async function pickUpDotCall(
     return;
   }
   if (!dots.some((dot) => dot.id === dotId)) return;
-  if (useDotCallStore.getState().phase !== "idle") await hangUpDotCall();
+  // The start ends any call first.
   void setActiveDot(environmentId, dotId);
   await startDotCall(environmentId, dotId, openThread);
 }

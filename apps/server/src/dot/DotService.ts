@@ -519,10 +519,12 @@ const make = Effect.gen(function* () {
       Effect.provideService(Path.Path, path),
     );
     deleted = removed;
-    yield* SubscriptionRef.set(dots, list);
+    // The Active Dot goes first: it names a Dot of both the old and the new list, so no reader
+    // sees the new list with an Active Dot it no longer has.
     if ((yield* SubscriptionRef.get(activeDot)) !== active) {
       yield* SubscriptionRef.set(activeDot, active);
     }
+    yield* SubscriptionRef.set(dots, list);
   });
 
   /** The Dots, read once from `dots.json`, or migrated from the single Dot when it is missing. */
@@ -1028,6 +1030,21 @@ const make = Effect.gen(function* () {
                   dot.id,
                 );
                 if (!picked.ok) return picked.text;
+                // Active first: a target deleted since the pick is refused before the call ends.
+                const madeActive = yield* setActive({ dotId: picked.dot.id }).pipe(
+                  Effect.as(true),
+                  Effect.catchIf(
+                    (error) => error.reason === "not-found",
+                    () => Effect.succeed(false),
+                  ),
+                );
+                if (!madeActive) {
+                  const left = yield* current.pipe(Effect.mapError(setupFailed));
+                  return toolLines.unknownDot(
+                    picked.dot.name,
+                    left.map((other) => other.name).join(", "),
+                  );
+                }
                 yield* Effect.logInfo(`Dot call transferred to ${picked.dot.name}`, {
                   sessionId,
                   to: picked.dot.id,
@@ -1037,7 +1054,6 @@ const make = Effect.gen(function* () {
                   dotId: picked.dot.id,
                   handover: picked.handover,
                 });
-                yield* setActive({ dotId: picked.dot.id });
                 return toolLines.transferring(picked.dot.name);
               }
               case DOT_WHO_CALLED_TOOL.name: {

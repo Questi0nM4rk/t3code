@@ -57,14 +57,24 @@ const subscribeCover = (listener: () => void) => {
   return () => coverListeners.delete(listener);
 };
 
-/** Counts its dialog as open while it is mounted in the dialog's portal. */
-function DialogCoverMark() {
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the open-dialog count is shared outside React; the portal's mount and unmount are the dialog's open and close
+/** Counts its modal as open while `open`; it sits inside the modal's backdrop. */
+function DialogCoverMark({ open }: { open: boolean }) {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the open-modal count is shared outside React; the backdrop's open state is the modal's
   useEffect(() => {
+    if (!open) return;
     setOpenDialogs(openDialogs + 1);
     return () => setOpenDialogs(openDialogs - 1);
-  }, []);
+  }, [open]);
   return null;
+}
+
+/** A modal's backdrop that counts the modal as open: every modal with a backdrop covers the page. */
+function renderCoveringBackdrop(props: ComponentProps<"div">, state: { open: boolean }) {
+  return (
+    <div {...props}>
+      <DialogCoverMark open={state.open} />
+    </div>
+  );
 }
 
 /** True inside a dialog's popup, which no dialog covers. */
@@ -126,6 +136,7 @@ function DialogBackdrop({
         className,
       )}
       data-slot="dialog-backdrop"
+      render={renderCoveringBackdrop}
       {...props}
     />
   );
@@ -194,7 +205,6 @@ function DialogPopup({
   const nativeTitlebarHeight = useNativeTitlebarHeight();
   return (
     <DialogPortal>
-      <DialogCoverMark />
       {/* Media opens from inside other overlays (a composer chip, a popover), so it sits above them. */}
       <DialogBackdrop className={variant === "media" ? "z-[60]" : undefined} variant={variant} />
       <DialogViewport
@@ -301,8 +311,8 @@ function DialogPanel({
 
 export {
   ControlledOpenContext,
-  DialogCoverMark,
   InsideDialogContext,
+  renderCoveringBackdrop,
   renderRetainedPopup,
   useDialogCovers,
   Dialog,
