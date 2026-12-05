@@ -10,6 +10,8 @@ export interface DotCallView {
   readonly captions: ReadonlyArray<DotCaption>;
   /** Spoken requests the Dot thread works on, by relay call, oldest first. */
   readonly working: ReadonlyArray<{ readonly callId: string; readonly text: string }>;
+  /** Which came last: a caption, or a request the Dot thread started on. */
+  readonly latest: "caption" | "working";
   readonly closed: boolean;
   readonly closedReason: string | null;
   /** The Dot the voice transferred the call to; the client calls it at once. */
@@ -21,6 +23,7 @@ const MAX_CAPTIONS = 4;
 export const EMPTY_DOT_CALL_VIEW: DotCallView = {
   captions: [],
   working: [],
+  latest: "caption",
   closed: false,
   closedReason: null,
   transfer: null,
@@ -47,6 +50,7 @@ export function reduceDotCallView(view: DotCallView, event: DotCallEvent): DotCa
           text: (open?.text ?? "") + event.delta,
           final: false,
         })),
+        latest: "caption",
       };
     case "transcript.done":
       return {
@@ -56,6 +60,7 @@ export function reduceDotCallView(view: DotCallView, event: DotCallEvent): DotCa
           text: event.text,
           final: true,
         })),
+        latest: "caption",
       };
     case "relay.started":
       return {
@@ -64,6 +69,7 @@ export function reduceDotCallView(view: DotCallView, event: DotCallEvent): DotCa
           ...view.working.filter((relay) => relay.callId !== event.callId),
           { callId: event.callId, text: event.text },
         ],
+        latest: "working",
       };
     case "relay.done":
       return { ...view, working: view.working.filter((relay) => relay.callId !== event.callId) };
@@ -76,4 +82,19 @@ export function reduceDotCallView(view: DotCallView, event: DotCallEvent): DotCa
         transfer: event.transfer ?? null,
       };
   }
+}
+
+/** The call's one line: whichever came last of the newest caption and the running work. */
+export function lastCallLine(
+  view: DotCallView,
+):
+  | { readonly kind: "caption"; readonly caption: DotCaption }
+  | { readonly kind: "working"; readonly working: DotCallView["working"][number] }
+  | null {
+  const caption = view.captions.at(-1);
+  const working = view.working.at(-1);
+  if (working !== undefined && (view.latest === "working" || caption === undefined)) {
+    return { kind: "working", working };
+  }
+  return caption === undefined ? null : { kind: "caption", caption };
 }

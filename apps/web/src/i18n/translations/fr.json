@@ -5393,7 +5393,9 @@
       "v": "v"
     }
   ],
-  "f5581ef7a634232f": "{name} : raccrochez d'abord l'appel en cours",
+  "6cced6a88a19f1f2": "Reconnexion",
+  "4ae0388fb2d9c9f4": "En cours : {request}",
+  "efbd34517b375d73": "Sélectionner {name}",
   "8536ed724d697f9b": "Décrocher l'appel avec {name}, {count} en attente",
   "5a4307bb8093754c": "Appeler {name}",
   "84eb5e49592c475b": "Appel de {name}…",
@@ -9472,7 +9474,6 @@
   "73dd0f86f5363431": "L’appareil doit être approuvé ici avant de pouvoir se reconnecter.",
   "930f9e01fc4591b4": "Éteint",
   "6c7762bd72cea808": "Reconnexion : {error}",
-  "6cced6a88a19f1f2": "Reconnexion",
   "8cbb63fdff9fde72": "Échec de la connexion : {error}",
   "cf11cf105b6de783": "L’API Presse-papiers n’est pas disponible pour copier l’URL MCP.",
   "cdacfb87d557007b": "Impossible de copier l’URL MCP dans le presse-papiers.",

@@ -5392,7 +5392,9 @@
       "v": "v"
     }
   ],
-  "f5581ef7a634232f": "{name}: primeiro encerre a chamada atual",
+  "6cced6a88a19f1f2": "Reconectando",
+  "4ae0388fb2d9c9f4": "Trabalhando em: {request}",
+  "efbd34517b375d73": "Selecionar {name}",
   "8536ed724d697f9b": "Atender a chamada com {name}, {count} aguardando",
   "5a4307bb8093754c": "Ligar para {name}",
   "84eb5e49592c475b": "Ligando para {name}…",
@@ -9471,7 +9473,6 @@
   "73dd0f86f5363431": "O dispositivo precisa ser aprovado aqui antes de poder se conectar novamente.",
   "930f9e01fc4591b4": "Desligado",
   "6c7762bd72cea808": "Reconectando: {error}",
-  "6cced6a88a19f1f2": "Reconectando",
   "8cbb63fdff9fde72": "Falha na conexão: {error}",
   "cf11cf105b6de783": "A API da área de transferência não está disponível ao copiar a URL do MCP.",
   "cdacfb87d557007b": "Falha ao copiar a URL do MCP para a área de transferência.",

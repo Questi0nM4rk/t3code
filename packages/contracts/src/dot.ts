@@ -169,6 +169,9 @@ export type DotRing = typeof DotRing.Type;
 export const DotRingsInput = Schema.Struct({});
 export type DotRingsInput = typeof DotRingsInput.Type;
 
+export const DotActiveInput = Schema.Struct({});
+export type DotActiveInput = typeof DotActiveInput.Type;
+
 export class DotError extends Schema.TaggedError<DotError>()("DotError", {
   reason: Schema.Literals([
     "codex-unavailable",

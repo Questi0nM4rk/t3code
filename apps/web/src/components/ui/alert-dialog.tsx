@@ -10,6 +10,8 @@ import {
 import {
   ControlledOpenContext,
   DialogAction,
+  DialogCoverMark,
+  InsideDialogContext,
   renderRetainedPopup,
   useDialogActionInitialFocus,
 } from "~/components/ui/dialog";
@@ -77,11 +79,12 @@ function AlertDialogPopup({
   });
   return (
     <AlertDialogPortal container={portalContainer}>
+      <DialogCoverMark />
       <AlertDialogBackdrop />
       <AlertDialogViewport
         className={cn(bottomStickOnMobile && "max-sm:grid-rows-[1fr_auto] max-sm:p-0 max-sm:pt-12")}
       >
-        {popup}
+        <InsideDialogContext value>{popup}</InsideDialogContext>
       </AlertDialogViewport>
     </AlertDialogPortal>
   );

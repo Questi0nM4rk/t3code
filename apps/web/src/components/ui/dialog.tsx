@@ -8,8 +8,10 @@ import {
   createContext,
   type ReactNode,
   use,
+  useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { cn } from "~/lib/utils";
 import { useNativeTitlebarHeight } from "~/lib/windowControlsOverlay";
@@ -41,6 +43,42 @@ function renderRetainedPopup(props: ComponentProps<"div">, state: { open: boolea
       <RetainedWhileClosed open={state.open}>{props.children}</RetainedWhileClosed>
     </div>
   );
+}
+
+// How many dialogs are open; what lies outside them is covered.
+let openDialogs = 0;
+const coverListeners = new Set<() => void>();
+const setOpenDialogs = (next: number) => {
+  openDialogs = next;
+  for (const listener of coverListeners) listener();
+};
+const subscribeCover = (listener: () => void) => {
+  coverListeners.add(listener);
+  return () => coverListeners.delete(listener);
+};
+
+/** Counts its dialog as open while it is mounted in the dialog's portal. */
+function DialogCoverMark() {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the open-dialog count is shared outside React; the portal's mount and unmount are the dialog's open and close
+  useEffect(() => {
+    setOpenDialogs(openDialogs + 1);
+    return () => setOpenDialogs(openDialogs - 1);
+  }, []);
+  return null;
+}
+
+/** True inside a dialog's popup, which no dialog covers. */
+const InsideDialogContext = createContext(false);
+
+/** Whether an open dialog covers this place: true anywhere outside every open dialog's popup. */
+function useDialogCovers(): boolean {
+  const inside = use(InsideDialogContext);
+  const open = useSyncExternalStore(
+    subscribeCover,
+    () => openDialogs > 0,
+    () => false,
+  );
+  return open && !inside;
 }
 
 function Dialog<Payload>(props: DialogPrimitive.Root.Props<Payload>) {
@@ -156,6 +194,7 @@ function DialogPopup({
   const nativeTitlebarHeight = useNativeTitlebarHeight();
   return (
     <DialogPortal>
+      <DialogCoverMark />
       {/* Media opens from inside other overlays (a composer chip, a popover), so it sits above them. */}
       <DialogBackdrop className={variant === "media" ? "z-[60]" : undefined} variant={variant} />
       <DialogViewport
@@ -173,7 +212,7 @@ function DialogPopup({
             : undefined
         }
       >
-        {popup}
+        <InsideDialogContext value>{popup}</InsideDialogContext>
       </DialogViewport>
     </DialogPortal>
   );
@@ -262,7 +301,10 @@ function DialogPanel({
 
 export {
   ControlledOpenContext,
+  DialogCoverMark,
+  InsideDialogContext,
   renderRetainedPopup,
+  useDialogCovers,
   Dialog,
   DialogTrigger,
   DialogPortal,

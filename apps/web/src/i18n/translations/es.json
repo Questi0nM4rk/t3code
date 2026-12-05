@@ -5392,7 +5392,9 @@
       "v": "v"
     }
   ],
-  "f5581ef7a634232f": "{name}: primero cuelga la llamada actual",
+  "6cced6a88a19f1f2": "Reconectando",
+  "4ae0388fb2d9c9f4": "Trabajando en: {request}",
+  "efbd34517b375d73": "Seleccionar a {name}",
   "8536ed724d697f9b": "Contestar la llamada con {name}, {count} en espera",
   "5a4307bb8093754c": "Llamar a {name}",
   "84eb5e49592c475b": "Llamando a {name}…",
@@ -9470,7 +9472,6 @@
   "73dd0f86f5363431": "El dispositivo tiene que aprobarse aquí antes de poder volver a conectarse.",
   "930f9e01fc4591b4": "Desactivado",
   "6c7762bd72cea808": "Reconectando: {error}",
-  "6cced6a88a19f1f2": "Reconectando",
   "8cbb63fdff9fde72": "Falló la conexión: {error}",
   "cf11cf105b6de783": "La API del portapapeles no está disponible al copiar la URL de MCP.",
   "cdacfb87d557007b": "No se pudo copiar la URL de MCP al portapapeles.",
