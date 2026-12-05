@@ -33,6 +33,7 @@ import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
+import { DotThreadIds } from "../dot/dotThreads.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -302,6 +303,8 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
             Effect.orElseSucceed(() => undefined),
           ),
   });
+  // Read in memory on every request: a Dot's own thread, never a thread it started.
+  const dotThreadIds = yield* DotThreadIds;
   const authenticateRequest = Effect.fn("McpHttpServer.authenticateRequest")(function* (
     request: HttpServerRequest.HttpServerRequest,
   ) {
@@ -339,7 +342,15 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       limited.thread === undefined
         ? undefined
         : yield* Cache.get(forgeOfThread, limited.thread.threadId);
-    return { ...limited, linkedEnvironments, origin, ...(forge === undefined ? {} : { forge }) };
+    const dotThread =
+      limited.thread !== undefined && (yield* dotThreadIds).has(limited.thread.threadId);
+    return {
+      ...limited,
+      linkedEnvironments,
+      origin,
+      ...(forge === undefined ? {} : { forge }),
+      ...(dotThread ? { dotThread } : {}),
+    };
   });
   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.
   return Effect.fnUntraced(function* (httpEffect) {

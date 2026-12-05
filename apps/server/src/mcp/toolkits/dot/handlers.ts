@@ -34,4 +34,13 @@ export const layer = McpToolAccess.toLayer(DotToolkit, {
       return { status };
     }),
   ),
+  // Only the Dot whose thread this is: a thread can end only its own Dot's call.
+  t3_dot_hang_up: McpToolAccess.actsAsCaller(() =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "t3_dot_hang_up");
+      const dot = yield* DotService.DotService;
+      return { status: yield* dot.hangUp(thread.threadId).pipe(Effect.mapError(toFailure)) };
+    }),
+  ),
 });

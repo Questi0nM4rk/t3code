@@ -15,6 +15,11 @@ const STILL_WORKING_AFTER = "8 seconds";
 
 export interface DotCall {
   readonly sessionId: DotCallSessionId;
+  /**
+   * Ends the call as the voice's `hang_up` does. The first end of a call wins: false when an
+   * end was already claimed.
+   */
+  readonly hangUp: Effect.Effect<boolean>;
   /** Owns the Codex app-server and everything the call started; closing it ends the call. */
   readonly scope: Scope.Closeable;
   readonly events: Queue.Queue<DotCallEvent, Cause.Done>;

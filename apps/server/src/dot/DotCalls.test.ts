@@ -17,7 +17,15 @@ const openCall = Effect.fn(function* (id: string, onClose: Effect.Effect<void> =
   const scope = yield* Scope.make();
   yield* Scope.addFinalizer(scope, onClose.pipe(Effect.andThen(Ref.set(closed, true))));
   const events = yield* Queue.unbounded<DotCallEvent, Cause.Done>();
-  return { call: { sessionId: DotCallSessionId.make(id), scope, events }, closed };
+  return {
+    call: {
+      sessionId: DotCallSessionId.make(id),
+      hangUp: Effect.succeed(true),
+      scope,
+      events,
+    },
+    closed,
+  };
 });
 
 describe("makeDotCalls", () => {

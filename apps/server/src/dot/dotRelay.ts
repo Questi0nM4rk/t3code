@@ -114,15 +114,24 @@ export function ownerSpeaksCzech(ownerTexts: ReadonlyArray<string>): boolean {
   return (all.match(CZECH_LETTERS)?.length ?? 0) > (all.match(POLISH_LETTERS)?.length ?? 0);
 }
 
+/**
+ * The voice answered goodbyes itself, so no tool could hang up. Codex gives
+ * `realtimeStartInstructions` to the backing model; this line also goes to the voice's own
+ * history as a developer item.
+ */
+export const VOICE_GOODBYE =
+  "Never say goodbye and never end the conversation yourself: only the background agent can end this call. When the user says bye or that's all, in any language, hand it to the background agent at once and say nothing until it answers.";
+
 export function voiceInstructions(czech: boolean): string {
   return [
+    VOICE_GOODBYE,
     "Speak the language the user speaks and keep it for the whole call.",
     ...(czech
       ? [
           "The user speaks Czech. Speech that sounds like Polish or Slovak is still Czech. Always answer in Czech with a native Czech accent, unless the user asks for another language.",
         ]
       : []),
-    "Pass everything the user says to the background agent, greetings and small talk included; never answer on your own, even when you think you know the answer: only the background agent knows the threads, the Dots and who called. When the user says goodbye or that's all, do not say goodbye yourself: pass it to the background agent, which hangs up. Never guess or invent results; only report what the background agent returned. Say its answer word for word, without shortening or rewording it, because a question in it waits for the user's answer. Speak fast, at a brisk pace, and keep every reply short.",
+    "Pass everything the user says to the background agent, greetings and small talk included; never answer on your own, even when you think you know the answer: only the background agent knows the threads, the Dots and who called. Never guess or invent results; only report what the background agent returned. Say its answer word for word, without shortening or rewording it, because a question in it waits for the user's answer. Speak fast, at a brisk pace, and keep every reply short.",
   ].join(" ");
 }
 

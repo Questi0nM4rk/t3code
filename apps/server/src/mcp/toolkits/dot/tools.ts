@@ -51,4 +51,21 @@ const DotCallTool = Tool.make("t3_dot_call", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
-export const DotToolkit = Toolkit.make(DotListTool, DotCallTool);
+const DotHangUpTool = Tool.make("t3_dot_hang_up", {
+  description:
+    'End your live voice call. Only when the owner explicitly ends it ("bye", "that\'s all", "to je vše"); never on your own, never on silence. The call ends after the voice says your answer.',
+  // No `parameters`: an explicit empty Schema.Struct({}) is not a valid MCP input schema.
+  success: Schema.Struct({ status: Schema.Literals(["hanging-up", "already-ending", "no-call"]) }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    DotService.DotService,
+  ],
+})
+  .annotate(Tool.Title, "Hang up the call")
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.onlyDotThreads);
+
+export const DotToolkit = Toolkit.make(DotListTool, DotCallTool, DotHangUpTool);
