@@ -524,6 +524,9 @@ const make = Effect.gen(function* () {
 
   const current = load.pipe(storeLock.withPermits(1));
 
+  /** The Dots without the store lock once loaded, for a read on every MCP request. */
+  const liveDots = Effect.suspend(() => (loaded ? SubscriptionRef.get(dots) : current));
+
   const find = (list: ReadonlyArray<Dot>, dotId: DotId) => {
     const dot = list.find((candidate) => candidate.id === dotId);
     return dot === undefined
@@ -784,15 +787,17 @@ const make = Effect.gen(function* () {
       creationSource: "server",
     });
     const runId = sent.run.id;
-    relayRuns.set(runId, input.sessionId);
-    const waited = yield* threads
-      .waitForThread({
-        projectId: thread.projectId,
-        threadId: input.threadId,
-        runId,
-        timeoutMs: RELAY_RUN_TIMEOUT_MS,
-      })
-      .pipe(Effect.ensuring(Effect.sync(() => relayRuns.delete(runId))));
+    const waited = yield* Effect.sync(() => relayRuns.set(runId, input.sessionId)).pipe(
+      Effect.andThen(
+        threads.waitForThread({
+          projectId: thread.projectId,
+          threadId: input.threadId,
+          runId,
+          timeoutMs: RELAY_RUN_TIMEOUT_MS,
+        }),
+      ),
+      Effect.ensuring(Effect.sync(() => relayRuns.delete(runId))),
+    );
     const { messages } = yield* threads.getThreadRecords(input.threadId, ["messages"]);
     return relayAnswer({ timedOut: waited.timedOut, runId: sent.run.id, messages });
   });
@@ -1203,12 +1208,16 @@ const make = Effect.gen(function* () {
     return claimed ? ("hanging-up" as const) : ("already-ending" as const);
   });
 
-  const threadIds = current.pipe(
+  const threadIds = liveDots.pipe(
     Effect.map(
       (live): ReadonlySet<ThreadId> =>
         new Set(live.flatMap((dot) => (dot.threadId === null ? [] : [dot.threadId]))),
     ),
-    Effect.orElseSucceed((): ReadonlySet<ThreadId> => new Set()),
+    Effect.catch((error) =>
+      Effect.logWarning("The Dots could not be read to find their threads", { error }).pipe(
+        Effect.as<ReadonlySet<ThreadId>>(new Set()),
+      ),
+    ),
   );
 
   const callEvents = (input: DotCallSessionInput): Stream.Stream<DotCallEvent, DotError> => {
