@@ -214,23 +214,36 @@ const plainWords = (text: string) =>
 // The owner's own ways to end a call, in English and Czech, without accents.
 const ENDS_CALL =
   /\b(bye|goodbye|that'?s all|that is all|hang up|end the call|to je vse|to je vsechno|nashle|na shledanou|zaves|konec hovoru)\b/u;
+// What the owner may add after a goodbye: thanks, in English and Czech, without accents.
+const AFTER_GOODBYE = /^(thanks|thank you( (so|very) much)?|cheers|(moc )?dekuj[iu]|diky)$/u;
 // The owner's own ways to ask for another Dot.
 const ASKS_TRANSFER =
-  /\b(transfer|connect|put me through|switch|prepoj\w*|spoj\w*|predej\w*|chci mluvit)\b/u;
+  /\b(transfer|connect|put me through|switch|(talk|speak) (to|with)|prepoj\w*|spoj\w*|predej\w*|chci mluvit)\b/u;
 
-/** Whether the owner's last spoken words end the call; only then does the helper's hang-up run. */
-export function ownerEndsCall(words: string): boolean {
-  return ENDS_CALL.test(plainWords(words));
+/**
+ * Whether the owner's last spoken words end the call; only then does a hang-up run. The goodbye
+ * is the last thing said, followed at most by thanks or this Dot's name: "I said bye earlier, keep
+ * talking" goes on.
+ */
+export function ownerEndsCall(words: string, name: string): boolean {
+  const own = plainWords(name).trim();
+  const clauses = plainWords(words)
+    .split(/[.,!?;:]+/u)
+    .map((clause) => clause.trim())
+    .filter((clause) => clause !== "");
+  let last = clauses.pop();
+  while (last !== undefined && (AFTER_GOODBYE.test(last) || last === own)) last = clauses.pop();
+  return last !== undefined && ENDS_CALL.test(last);
 }
 
 /**
- * Whether the owner's last spoken words ask for a transfer to that Dot: a transfer word, or the
- * Dot's name as speech-to-text may spell it.
+ * Whether the owner's last spoken words ask for a transfer to that Dot: a transfer word and the
+ * Dot's name as speech-to-text may spell it, both.
  */
 export function ownerAsksTransfer(words: string, name: string): boolean {
   const plain = plainWords(words);
   return (
-    ASKS_TRANSFER.test(plain) ||
+    ASKS_TRANSFER.test(plain) &&
     plain.split(/[^\p{L}\p{N}]+/u).some((word) => word.length >= 3 && soundsLikeName(word, name))
   );
 }
