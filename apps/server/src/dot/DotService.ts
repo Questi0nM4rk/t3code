@@ -1147,10 +1147,6 @@ const make = Effect.gen(function* () {
                   ownerWords = payload.text;
                 }
                 ownerSpeaking = false;
-                yield* Effect.logInfo("Dot call: the owner said", {
-                  sessionId,
-                  words: payload.text.length,
-                });
                 yield* emit({ type: "transcript.done", role: "user", text: payload.text });
               })
             : Effect.void,
