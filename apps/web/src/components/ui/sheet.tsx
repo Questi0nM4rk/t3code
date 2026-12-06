@@ -4,7 +4,12 @@ import { XIcon } from "lucide-react";
 import type { CSSProperties } from "react";
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
-import { ControlledOpenContext, renderRetainedPopup } from "~/components/ui/dialog";
+import {
+  ControlledOpenContext,
+  InsideDialogContext,
+  renderCoveringBackdrop,
+  renderRetainedPopup,
+} from "~/components/ui/dialog";
 
 function Sheet<Payload>(props: SheetPrimitive.Root.Props<Payload>) {
   return (
@@ -24,6 +29,7 @@ function SheetBackdrop({ className, ...props }: SheetPrimitive.Backdrop.Props) {
         className,
       )}
       data-slot="sheet-backdrop"
+      render={renderCoveringBackdrop}
       {...props}
     />
   );
@@ -112,7 +118,7 @@ function SheetPopup({
           style={{ ...transitionStyle, ...style }}
           {...props}
         >
-          {children}
+          <InsideDialogContext value>{children}</InsideDialogContext>
           {showCloseButton && (
             <SheetPrimitive.Close
               aria-label={gt("Close", { $context: "button, closes the panel" })}

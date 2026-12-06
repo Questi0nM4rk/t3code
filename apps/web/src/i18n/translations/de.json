@@ -5406,7 +5406,9 @@
       "v": "v"
     }
   ],
-  "f5581ef7a634232f": "{name}: Beende zuerst den laufenden Anruf",
+  "6cced6a88a19f1f2": "Verbindung wird wiederhergestellt",
+  "4ae0388fb2d9c9f4": "Arbeitet an: {request}",
+  "efbd34517b375d73": "{name} auswählen",
   "8536ed724d697f9b": "Anruf mit {name} annehmen, {count} warten",
   "5a4307bb8093754c": "{name} anrufen",
   "84eb5e49592c475b": "{name} wird angerufen…",
@@ -9487,7 +9489,6 @@
   "73dd0f86f5363431": "Das Gerät muss hier genehmigt werden, bevor es sich erneut verbinden kann.",
   "930f9e01fc4591b4": "Aus",
   "6c7762bd72cea808": "Verbindung wird wiederhergestellt: {error}",
-  "6cced6a88a19f1f2": "Verbindung wird wiederhergestellt",
   "8cbb63fdff9fde72": "Verbindung fehlgeschlagen: {error}",
   "cf11cf105b6de783": "Die Zwischenablage-API ist beim Kopieren der MCP-URL nicht verfügbar.",
   "cdacfb87d557007b": "Die MCP-URL konnte nicht in die Zwischenablage kopiert werden.",

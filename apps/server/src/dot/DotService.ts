@@ -133,12 +133,21 @@ const decodeListedVoices = Schema.decodeUnknownEffect(
 );
 
 /**
- * `<T3 home>/dots.json`: every Dot, in the order the owner made them, and the Dots they deleted.
- * A deleted Dot's project and archived thread stay Dot data, so its record stays to name them.
+ * `<T3 home>/dots.json`: every Dot, in the order the owner made them, the Dots they deleted, and
+ * the Active Dot. A deleted Dot's project and archived thread stay Dot data, so its record stays
+ * to name them.
  */
 const DotsFileJson = Schema.fromJsonString(
-  Schema.Struct({ dots: Schema.Array(Dot), deleted: Schema.optionalKey(Schema.Array(Dot)) }),
+  Schema.Struct({
+    dots: Schema.Array(Dot),
+    deleted: Schema.optionalKey(Schema.Array(Dot)),
+    active: Schema.optionalKey(Schema.NullOr(DotId)),
+  }),
 );
+
+/** The Active Dot: the wanted one while it exists, else the first Dot, else none. */
+const resolveActive = (list: ReadonlyArray<Dot>, wanted: DotId | null): DotId | null =>
+  list.some((dot) => dot.id === wanted) ? wanted : (list[0]?.id ?? null);
 const decodeDotsFile = Schema.decodeUnknownEffect(DotsFileJson);
 const encodeDotsFile = Schema.encodeEffect(DotsFileJson);
 
@@ -231,6 +240,12 @@ export class DotService extends Context.Service<
     readonly create: (input: DotCreateInput) => Effect.Effect<Dot, DotError>;
     readonly update: (input: DotUpdateInput) => Effect.Effect<Dot, DotError>;
     /**
+     * The one Active Dot of every window, on every change: what a click, a pick-up or a transfer
+     * made active last; the first Dot when that one is gone; null while no Dot exists.
+     */
+    readonly active: Stream.Stream<DotId | null, DotError>;
+    readonly setActive: (input: DotIdInput) => Effect.Effect<void, DotError>;
+    /**
      * Ends the Dot's call, then removes the Dot: its thread archived and its project kept, hidden
      * for good, or its project and threads deleted.
      */
@@ -318,6 +333,8 @@ const make = Effect.gen(function* () {
   const dotLocks = yield* KeyedLock.make<DotId>();
   const dots = yield* SubscriptionRef.make<ReadonlyArray<Dot>>([]);
   let deleted: ReadonlyArray<Dot> = [];
+  // Every save resolves it against the list it writes, so it always names a live Dot or none.
+  const activeDot = yield* SubscriptionRef.make<DotId | null>(null);
   let loaded = false;
   const setupFailed = (cause: unknown) =>
     isDotError(cause) ? cause : new DotError({ reason: "setup", cause });
@@ -522,18 +539,25 @@ const make = Effect.gen(function* () {
     return [first];
   });
 
-  const save = (list: ReadonlyArray<Dot>, removed: ReadonlyArray<Dot> = deleted) =>
-    encodeDotsFile({ dots: list, deleted: removed }).pipe(
-      Effect.flatMap((contents) => writeFileStringAtomically({ filePath: dotsFile, contents })),
+  const save = Effect.fn("DotService.save")(function* (
+    list: ReadonlyArray<Dot>,
+    removed: ReadonlyArray<Dot> = deleted,
+    wantedActive?: DotId,
+  ) {
+    const active = resolveActive(list, wantedActive ?? (yield* SubscriptionRef.get(activeDot)));
+    const contents = yield* encodeDotsFile({ dots: list, deleted: removed, active });
+    yield* writeFileStringAtomically({ filePath: dotsFile, contents }).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
-      Effect.andThen(
-        Effect.sync(() => {
-          deleted = removed;
-        }),
-      ),
-      Effect.andThen(SubscriptionRef.set(dots, list)),
     );
+    deleted = removed;
+    // The Active Dot goes first: it names a Dot of both the old and the new list, so no reader
+    // sees the new list with an Active Dot it no longer has.
+    if ((yield* SubscriptionRef.get(activeDot)) !== active) {
+      yield* SubscriptionRef.set(activeDot, active);
+    }
+    yield* SubscriptionRef.set(dots, list);
+  });
 
   /** The Dots, read once from `dots.json`, or migrated from the single Dot when it is missing. */
   const load = Effect.gen(function* () {
@@ -545,7 +569,10 @@ const make = Effect.gen(function* () {
     const list = file === null ? yield* migrate : file.dots;
     deleted = file?.deleted ?? [];
     if (file === null) yield* save(list);
-    else yield* SubscriptionRef.set(dots, list);
+    else {
+      yield* SubscriptionRef.set(dots, list);
+      yield* SubscriptionRef.set(activeDot, resolveActive(list, file.active ?? null));
+    }
     loaded = true;
     return list;
   });
@@ -773,6 +800,15 @@ const make = Effect.gen(function* () {
   const list: Stream.Stream<ReadonlyArray<Dot>, DotError> = Stream.unwrap(
     current.pipe(Effect.mapError(setupFailed), Effect.as(SubscriptionRef.changes(dots))),
   );
+
+  const active: Stream.Stream<DotId | null, DotError> = Stream.unwrap(
+    current.pipe(Effect.mapError(setupFailed), Effect.as(SubscriptionRef.changes(activeDot))),
+  );
+
+  const setActive = (input: DotIdInput) =>
+    withStore((known) =>
+      find(known, input.dotId).pipe(Effect.andThen(save(known, deleted, input.dotId))),
+    ).pipe(Effect.mapError(setupFailed), Effect.withSpan("DotService.setActive"));
 
   // Every Dot, deleted ones too, for what hides Dot data; empty while the Dots cannot be read.
   // Asked for on every shell batch, so a failure is logged once, until the Dots read again.
@@ -1077,6 +1113,21 @@ const make = Effect.gen(function* () {
                   dot.id,
                 );
                 if (!picked.ok) return picked.text;
+                // Active first: a target deleted since the pick is refused before the call ends.
+                const madeActive = yield* setActive({ dotId: picked.dot.id }).pipe(
+                  Effect.as(true),
+                  Effect.catchIf(
+                    (error) => error.reason === "not-found",
+                    () => Effect.succeed(false),
+                  ),
+                );
+                if (!madeActive) {
+                  const left = yield* current.pipe(Effect.mapError(setupFailed));
+                  return toolLines.unknownDot(
+                    picked.dot.name,
+                    left.map((other) => other.name).join(", "),
+                  );
+                }
                 yield* Effect.logInfo(`Dot call transferred to ${picked.dot.name}`, {
                   sessionId,
                   to: picked.dot.id,
@@ -1412,6 +1463,8 @@ const make = Effect.gen(function* () {
 
   return DotService.of({
     list,
+    active,
+    setActive,
     create,
     update,
     remove,

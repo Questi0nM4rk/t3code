@@ -449,8 +449,11 @@ import {
   DotEnsureResult,
   DotError,
   DotDeleteInput,
+  DotIdInput,
   DotListInput,
   DotRing,
+  DotActiveInput,
+  DotId,
   DotRingsInput,
   DotUpdateInput,
   DotVoiceOptions,
@@ -489,6 +492,8 @@ export const WS_METHODS = {
   dotCallStop: "dot.call.stop",
   dotCallEvents: "dot.call.events",
   dotRings: "dot.rings",
+  dotActive: "dot.active",
+  dotSetActive: "dot.setActive",
   assetsCreateUrl: "assets.createUrl",
   assetsPersistChatAttachments: "assets.persistChatAttachments",
   attachmentsCreateUploadUrl: "attachments.createUploadUrl",
@@ -1715,6 +1720,20 @@ const WsDotRingsRpc = Rpc.make(WS_METHODS.dotRings, {
   stream: true,
 });
 
+/** Every change of the Active Dot, starting with the current one; null while no Dot exists. */
+const WsDotActiveRpc = Rpc.make(WS_METHODS.dotActive, {
+  payload: DotActiveInput,
+  success: Schema.NullOr(DotId),
+  error: DotRpcError,
+  stream: true,
+});
+
+/** Makes the Dot the Active Dot of every window. */
+const WsDotSetActiveRpc = Rpc.make(WS_METHODS.dotSetActive, {
+  payload: DotIdInput,
+  error: DotRpcError,
+});
+
 const WsAssetsCreateUrlRpc = Rpc.make(WS_METHODS.assetsCreateUrl, {
   payload: AssetCreateUrlInput,
   success: AssetCreateUrlResult,
@@ -2521,6 +2540,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsDotCallStopRpc,
   WsDotCallEventsRpc,
   WsDotRingsRpc,
+  WsDotActiveRpc,
+  WsDotSetActiveRpc,
   WsAssetsCreateUrlRpc,
   WsAssetsPersistChatAttachmentsRpc,
   WsAttachmentsCreateUploadUrlRpc,

@@ -5407,7 +5407,9 @@
       "v": "v"
     }
   ],
-  "f5581ef7a634232f": "{name}: hang up the current call first",
+  "6cced6a88a19f1f2": "Reconnecting",
+  "4ae0388fb2d9c9f4": "Working on: {request}",
+  "efbd34517b375d73": "Select {name}",
   "8536ed724d697f9b": "Pick up the call with {name}, {count} waiting",
   "5a4307bb8093754c": "Call {name}",
   "84eb5e49592c475b": "Calling {name}…",
@@ -9495,7 +9497,6 @@
   "73dd0f86f5363431": "The device has to be approved here before it can connect again.",
   "930f9e01fc4591b4": "Off",
   "6c7762bd72cea808": "Reconnecting: {error}",
-  "6cced6a88a19f1f2": "Reconnecting",
   "8cbb63fdff9fde72": "Connection failed: {error}",
   "cf11cf105b6de783": "Clipboard API is unavailable while copying MCP URL.",
   "cdacfb87d557007b": "Failed to copy MCP URL to the clipboard.",

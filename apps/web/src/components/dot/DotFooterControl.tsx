@@ -1,26 +1,24 @@
-import type { Dot, DotRing } from "@t3tools/contracts";
+import type { Dot, DotId, DotRing } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { ChevronUpIcon, PhoneOffIcon } from "lucide-react";
 import { T, useGT, Var } from "gt-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef } from "react";
 
-import { dotCallView, dotList, dotRings } from "../../state/dot";
+import { dotActive, dotCallView, dotList, dotRings } from "../../state/dot";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import {
-  callDotOf,
   hangUpDotCall,
-  pickDot,
   pickUpDotCall,
   setDotTalkHeld,
   toggleDotCall,
-  useActiveDotStore,
   useDotCallStore,
+  useDotPanelStore,
 } from "./dotCall";
 import type { DotCallView } from "./dotCallView";
-import { DotOrbLive } from "./DotOrbLive";
+import { DotCallTimer, DotOrbLive } from "./DotOrbLive";
 import { DotPanel } from "./DotPanel";
 
 const DOT_ORB_SIZE = 32;
@@ -63,8 +61,8 @@ export function DotFooterControl() {
   const environmentId = useDotCallStore((state) => state.environmentId);
   const callDotId = useDotCallStore((state) => state.dotId);
   const sessionId = useDotCallStore((state) => state.sessionId);
-  const activeDotId = useActiveDotStore((state) => state.dotId);
-  const [panelOpen, setPanelOpen] = useState(false);
+  const panelOpen = useDotPanelStore((state) => state.open);
+  const setPanelOpen = (open: boolean) => useDotPanelStore.setState({ open });
   const panelId = useId();
   // Closing the pane hands focus back to the chevron that opened it.
   const returnFocus = useRef(false);
@@ -84,20 +82,21 @@ export function DotFooterControl() {
   const { data: dots } = useEnvironmentQuery<ReadonlyArray<Dot>, unknown>(
     dotEnvironmentId === null ? null : dotList({ environmentId: dotEnvironmentId, input: {} }),
   );
-  const relaying = (view?.working.length ?? 0) > 0;
+  const working = view?.working.at(-1)?.text;
   const { data: rings } = useEnvironmentQuery<ReadonlyArray<DotRing>, unknown>(
     dotEnvironmentId === null ? null : dotRings({ environmentId: dotEnvironmentId, input: {} }),
   );
+  const { data: activeDotId } = useEnvironmentQuery<DotId | null, unknown>(
+    dotEnvironmentId === null ? null : dotActive({ environmentId: dotEnvironmentId, input: {} }),
+  );
   // A call shows the Dot it talks to; waiting rings, the Dot of the oldest one, which a pick-up
-  // calls; otherwise the Dot clicked last. Until the list arrives, nothing is drawn in its place.
-  const activeDot = pickDot(dots ?? [], activeDotId);
+  // calls; otherwise the Active Dot. Until the list arrives, nothing is drawn in its place.
+  const activeDot = dots?.find((dot) => dot.id === activeDotId);
   const ringDot = (rings ?? [])
     .map((ring) => dots?.find((dot) => dot.id === ring.dotId))
     .find((dot) => dot !== undefined);
   const shownDot =
-    phase === "idle"
-      ? (ringDot ?? pickDot(dots ?? [], activeDotId))
-      : callDotOf(dots ?? [], callDotId);
+    phase === "idle" ? (ringDot ?? activeDot) : dots?.find((dot) => dot.id === callDotId);
   // The count is the shown Dot's own.
   const ringCount = (rings ?? []).filter((ring) => ring.dotId === shownDot?.id).length;
   const ringing = phase === "idle" && ringCount > 0;
@@ -140,7 +139,6 @@ export function DotFooterControl() {
         callDotId={callDotId}
         view={view}
         rings={rings ?? []}
-        relaying={relaying}
         onClose={() => {
           returnFocus.current = true;
           setPanelOpen(false);
@@ -172,8 +170,9 @@ export function DotFooterControl() {
       >
         <span className="relative block">
           <DotOrbLive
+            dotId={shownDot?.id}
             look={shownDot?.look}
-            relaying={relaying}
+            working={working}
             ringing={ringing}
             size={DOT_ORB_SIZE}
           />
@@ -188,6 +187,7 @@ export function DotFooterControl() {
           ) : null}
         </span>
       </button>
+      {phase === "live" ? <DotCallTimer /> : null}
       {phase === "idle" ? (
         <p className="min-w-0 flex-1 truncate text-sm" data-testid="dot-footer-name">
           {shownDot?.name}

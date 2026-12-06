@@ -15,6 +15,7 @@ import {
   AutocompleteListHeading,
   AutocompleteListVirtualized,
 } from "~/components/ui/autocomplete";
+import { InsideDialogContext, renderCoveringBackdrop } from "~/components/ui/dialog";
 import { DIALOG_BACKDROP_CLASS, DIALOG_POPUP_CLASS } from "~/components/ui/dialog-styles";
 import { Button } from "~/components/ui/button";
 
@@ -31,6 +32,7 @@ function CommandDialogBackdrop({ className, ...props }: CommandDialogPrimitive.B
     <CommandDialogPrimitive.Backdrop
       className={cn(DIALOG_BACKDROP_CLASS, "data-ending-style:pointer-events-none", className)}
       data-slot="command-dialog-backdrop"
+      render={renderCoveringBackdrop}
       {...props}
     />
   );
@@ -80,7 +82,7 @@ function CommandDialogPopup({
           data-slot="command-dialog-popup"
           {...props}
         >
-          {children}
+          <InsideDialogContext value>{children}</InsideDialogContext>
         </CommandDialogPrimitive.Popup>
       </CommandDialogViewport>
     </CommandDialogPortal>

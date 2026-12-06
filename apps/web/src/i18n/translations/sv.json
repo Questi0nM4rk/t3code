@@ -5406,7 +5406,9 @@
       "v": "v"
     }
   ],
-  "f5581ef7a634232f": "{name}: lägg på det pågående samtalet först",
+  "6cced6a88a19f1f2": "Återansluter",
+  "4ae0388fb2d9c9f4": "Arbetar med: {request}",
+  "efbd34517b375d73": "Välj {name}",
   "8536ed724d697f9b": "Svara i samtalet med {name}, {count} väntar",
   "5a4307bb8093754c": "Ring {name}",
   "84eb5e49592c475b": "Ringer {name}…",
@@ -9493,7 +9495,6 @@
   "73dd0f86f5363431": "Enheten måste godkännas här innan den kan ansluta igen.",
   "930f9e01fc4591b4": "Av",
   "6c7762bd72cea808": "Återansluter: {error}",
-  "6cced6a88a19f1f2": "Återansluter",
   "8cbb63fdff9fde72": "Anslutningen misslyckades: {error}",
   "cf11cf105b6de783": "Urklipps-API:t är inte tillgängligt vid kopiering av MCP-URL:en.",
   "cdacfb87d557007b": "Kunde inte kopiera MCP-URL:en till urklipp.",

@@ -1,7 +1,7 @@
 import { type DotCallEvent, DotId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { EMPTY_DOT_CALL_VIEW, reduceDotCallView } from "./dotCallView";
+import { EMPTY_DOT_CALL_VIEW, lastCallLine, reduceDotCallView } from "./dotCallView";
 
 const play = (events: ReadonlyArray<DotCallEvent>) =>
   events.reduce(reduceDotCallView, EMPTY_DOT_CALL_VIEW);
@@ -91,5 +91,22 @@ describe("reduceDotCallView", () => {
       })),
     );
     expect(view.captions.map((caption) => caption.text)).toEqual(["c", "d", "e", "f"]);
+  });
+
+  it("shows whichever came last of the newest caption and the running work", () => {
+    const working = play([
+      { type: "transcript.done", role: "assistant", text: "Let me check." },
+      { type: "relay.started", callId: "a", text: "Status?", effort: "low" },
+    ]);
+    expect(lastCallLine(working)).toMatchObject({ kind: "working", working: { text: "Status?" } });
+    const spoken = reduceDotCallView(working, {
+      type: "transcript.delta",
+      role: "assistant",
+      delta: "Still on it",
+    });
+    expect(lastCallLine(spoken)).toMatchObject({
+      kind: "caption",
+      caption: { text: "Still on it" },
+    });
   });
 });
