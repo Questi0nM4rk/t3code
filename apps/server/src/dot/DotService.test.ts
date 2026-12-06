@@ -696,8 +696,12 @@ it.effect("ends a transferred call once the helper's turn ended and the voice sa
       .callEvents({ sessionId: started.sessionId })
       .pipe(Stream.runCollect, Effect.forkChild);
     const { toolCall, turnCompleted, transcriptDone } = codexVoiceTools.lastLine;
+    const activeDot = Stream.runHead(dot.active).pipe(Effect.map(Option.getOrThrow));
+    assert.strictEqual(yield* activeDot, first!.id);
 
     assert.strictEqual(yield* codex.callTool(toolCall), "Transferring you to Jeff.");
+    // The transfer makes Jeff the Active Dot at once.
+    assert.strictEqual(yield* activeDot, jeff.id);
     // A line before the helper's turn ended is not the last one.
     yield* codex.notify(transcriptDone);
     yield* codex.notify(turnCompleted);

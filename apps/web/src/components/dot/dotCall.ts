@@ -2,7 +2,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { DotCallSessionId, DotId, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import { AtomRegistry } from "effect/reactivity";
+import { type Atom, AtomRegistry } from "effect/reactivity";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-react";
 import { create } from "zustand";
@@ -11,7 +11,15 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import { m } from "../../i18n/messages";
 import { resolveStorage } from "../../lib/storage";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { dotCallStart, dotCallStop, dotCallView, dotEnsure, dotList } from "../../state/dot";
+import {
+  dotActive,
+  dotCallStart,
+  dotCallStop,
+  dotCallView,
+  dotEnsure,
+  dotList,
+  dotSetActive,
+} from "../../state/dot";
 import { readPrimaryEnvironmentId } from "../../state/environments";
 import { toastManager } from "../ui/toast";
 import { createDotCallAttempts, keepForAttempt } from "./dotCallAttempt";
@@ -35,6 +43,12 @@ interface DotCallState {
   /** Heard within the last SPEECH_HOLD_MS, so the orb keeps its state through a pause. */
   readonly voiceActive: boolean;
   readonly micActive: boolean;
+  /** The live call lost its connection and the browser tries to get it back. */
+  readonly reconnecting: boolean;
+  /** When the call went live, for its timer. */
+  readonly liveSince: number | null;
+  /** The Dot whose call failed last; kept after the call ends, until the next call starts. */
+  readonly failedDotId: DotId | null;
 }
 
 const IDLE: DotCallState = {
@@ -49,35 +63,22 @@ const IDLE: DotCallState = {
   micLevel: 0,
   voiceActive: false,
   micActive: false,
+  reconnecting: false,
+  liveSince: null,
+  failedDotId: null,
 };
 
 export const useDotCallStore = create<DotCallState>(() => IDLE);
 
-/** The Dot clicked last in the Dot panel, kept per viewer; null until the first click. */
-export const useActiveDotStore = create<{ readonly dotId: DotId | null }>()(
-  persist((): { readonly dotId: DotId | null } => ({ dotId: null }), {
-    name: "t3code:active-dot:v1",
+/** Whether the Dot panel is open, kept per viewer across reloads. */
+export const useDotPanelStore = create<{ readonly open: boolean }>()(
+  persist((): { readonly open: boolean } => ({ open: false }), {
+    name: "t3code:dot-panel-open:v1",
     storage: createJSONStorage(() =>
       resolveStorage(typeof window !== "undefined" ? window.localStorage : undefined),
     ),
   }),
 );
-
-/** The Dot named by `dotId` while it exists; otherwise the first Dot, as before any click. */
-export function pickDot<D extends { readonly id: DotId }>(
-  dots: ReadonlyArray<D>,
-  dotId: DotId | null,
-): D | undefined {
-  return dots.find((dot) => dot.id === dotId) ?? dots[0];
-}
-
-/** The Dot a call talks to: the first Dot while it has no id yet, none once that Dot is deleted. */
-export function callDotOf<D extends { readonly id: DotId }>(
-  dots: ReadonlyArray<D>,
-  callDotId: DotId | null,
-): D | undefined {
-  return callDotId === null ? dots[0] : dots.find((dot) => dot.id === callDotId);
-}
 
 const ICE_GATHERING_TIMEOUT_MS = 3_000;
 const CONNECT_TIMEOUT_MS = 15_000;
@@ -87,6 +88,8 @@ const SPEECH_HOLD_MS = 600;
 
 interface ActiveCall {
   readonly pc: RTCPeerConnection;
+  /** The connection failed: the end of the call leaves the failed badge on its Dot. */
+  failed: boolean;
   readonly mic: MediaStreamTrack;
   readonly audio: HTMLAudioElement;
   readonly audioContext: AudioContext;
@@ -241,9 +244,8 @@ export async function hangUpDotCall(): Promise<void> {
   }
 }
 
-function loadDots(environmentId: EnvironmentId) {
-  const atom = dotList({ environmentId, input: {} });
-  // The list is a live stream that keeps waiting, so its first value is taken, not a settled one.
+// A live stream keeps waiting, so its first value is taken, not a settled one.
+function firstValue<A, E>(atom: Atom.Atom<AsyncResult.AsyncResult<A, E>>) {
   return Effect.runPromise(
     Effect.scoped(
       AtomRegistry.mount(appAtomRegistry, atom).pipe(
@@ -253,17 +255,27 @@ function loadDots(environmentId: EnvironmentId) {
   );
 }
 
+const loadDots = (environmentId: EnvironmentId) =>
+  firstValue(dotList({ environmentId, input: {} }));
+
+/** Makes the Dot the Active Dot of every window; the server pushes it back to each. */
+function setActiveDot(environmentId: EnvironmentId, dotId: DotId) {
+  return runAtomCommand(appAtomRegistry, dotSetActive, { environmentId, input: { dotId } });
+}
+
 /**
- * `exact` calls only `wantedDotId`; otherwise `pickDot` chooses. `openThread` shows the Dot's
- * thread once it exists, before the call connects. `handover` is set on a transferred call.
+ * Calls `wantedDotId`, or the Active Dot when it is null. `openThread` shows the Dot's thread once
+ * it exists, before the call connects. `handover` is set on a transferred call.
  */
 async function startDotCall(
   environmentId: EnvironmentId,
   wantedDotId: DotId | null,
-  exact: boolean,
   openThread?: (threadId: ThreadId) => void,
   handover?: string,
 ): Promise<void> {
+  // A call that connects or runs ends first, so no peer connection, microphone or server session
+  // outlives it; the server's newer start closes the older one too.
+  if (active !== null || useDotCallStore.getState().phase !== "idle") void hangUpDotCall();
   // Taken before the first await, so a hang-up during setup ends this attempt.
   const attempt = attempts.begin();
   // The wanted Dot from the start, so a pick-up while it connects opens the thread it goes to.
@@ -271,15 +283,15 @@ async function startDotCall(
   const title = m(msg("Couldn't call the Dot"));
   const fail = (error: unknown) => {
     if (!attempt.isCurrent()) return;
+    const { dotId: failedDotId } = useDotCallStore.getState();
     void hangUpDotCall();
+    useDotCallStore.setState({ failedDotId });
     reportFailure(title, error);
   };
   let dotId: DotId;
   try {
-    const dots = await loadDots(environmentId);
-    const dot = exact
-      ? dots.find((candidate) => candidate.id === wantedDotId)
-      : pickDot(dots, wantedDotId);
+    const wanted = wantedDotId ?? (await firstValue(dotActive({ environmentId, input: {} })));
+    const dot = (await loadDots(environmentId)).find((candidate) => candidate.id === wanted);
     if (dot === undefined) throw new Error(m(msg("There is no Dot to call.")));
     dotId = dot.id;
   } catch (error) {
@@ -337,6 +349,7 @@ async function startDotCall(
     audio,
     audioContext,
     stopLevel: startLevelMeter(meters),
+    failed: false,
     unsubscribe: () => {},
     talkHeld: false,
   };
@@ -345,11 +358,18 @@ async function startDotCall(
   // holds the call, it is asked to stop, and its `closed` event ends the call here: that event may
   // carry a transfer, which a hang-up here would drop.
   pc.addEventListener("connectionstatechange", () => {
-    if (pc.connectionState !== "failed" && pc.connectionState !== "closed") return;
     if (active !== call) return;
+    // A live call that drops first goes "disconnected" while the browser tries to get it back.
+    const reconnecting = pc.connectionState === "disconnected";
+    if (useDotCallStore.getState().reconnecting !== reconnecting) {
+      useDotCallStore.setState({ reconnecting });
+    }
+    if (pc.connectionState === "failed") call.failed = true;
+    if (pc.connectionState !== "failed" && pc.connectionState !== "closed") return;
     const { sessionId } = useDotCallStore.getState();
     if (sessionId === null) {
       void hangUpDotCall();
+      if (call.failed) useDotCallStore.setState({ failedDotId: dotId });
       return;
     }
     void runAtomCommand(
@@ -404,9 +424,10 @@ async function startDotCall(
       const view = AsyncResult.getOrElse(result, () => null);
       if (!(result._tag === "Failure" || view?.closed === true) || active !== call) return;
       void hangUpDotCall();
+      if (call.failed) useDotCallStore.setState({ failedDotId: dotId });
       const transfer = view?.transfer ?? null;
       if (transfer !== null) {
-        void startDotCall(environmentId, transfer.dotId, true, undefined, transfer.handover);
+        void startDotCall(environmentId, transfer.dotId, undefined, transfer.handover);
       }
     },
   );
@@ -421,7 +442,7 @@ async function startDotCall(
     return;
   }
   if (!attempt.isCurrent()) return;
-  useDotCallStore.setState({ phase: "live" });
+  useDotCallStore.setState({ phase: "live", liveSince: Date.now() });
   applyMicrophone();
 }
 
@@ -438,7 +459,7 @@ function readDotEnvironmentId(): EnvironmentId | null {
   return useDotCallStore.getState().environmentId ?? readPrimaryEnvironmentId();
 }
 
-/** The dot's click: call the active Dot, then mute and unmute while the call runs. */
+/** The dot's click: call the Active Dot, then mute and unmute while the call runs. */
 export function toggleDotCall(environmentId: EnvironmentId | null = readDotEnvironmentId()) {
   const { phase, muted } = useDotCallStore.getState();
   if (phase === "live") {
@@ -451,25 +472,30 @@ export function toggleDotCall(environmentId: EnvironmentId | null = readDotEnvir
     reportNoEnvironment();
     return;
   }
-  void startDotCall(environmentId, useActiveDotStore.getState().dotId, false);
+  // The Active Dot as this click finds it, so a later click on another Dot cannot change whom this
+  // call dials; null only before the Active Dot has arrived, and then the call reads it.
+  const activeDotId = AsyncResult.getOrElse(
+    appAtomRegistry.get(dotActive({ environmentId, input: {} })),
+    () => null,
+  );
+  void startDotCall(environmentId, activeDotId);
 }
 
 /**
- * A click on a Dot in the panel: it becomes the active Dot and is called; its own call mutes and
- * unmutes, as the footer orb does. While another Dot's call connects or runs, the click does
- * nothing.
+ * A click on a Dot in the panel makes it the Active Dot. With no call it calls it; its own call
+ * mutes and unmutes, as the footer orb does; during another Dot's call it only selects it.
  */
-export function callDot(dotId: DotId, environmentId: EnvironmentId) {
+export function clickDot(dotId: DotId, environmentId: EnvironmentId) {
+  void setActiveDot(environmentId, dotId);
   const call = useDotCallStore.getState();
-  if (call.phase !== "idle" && call.dotId !== dotId) return;
-  useActiveDotStore.setState({ dotId });
-  toggleDotCall(environmentId);
+  if (call.phase === "idle") void startDotCall(environmentId, dotId);
+  else if (call.dotId === dotId) toggleDotCall(environmentId);
 }
 
 /**
- * Answers a Dot's waiting rings while no call runs: calls the Dot that owns them and opens its
- * thread. The server hears that Dot's rings at the call's start and has the Dot report them. A
- * Dot that is no longer in the list is called by no one: the pick-up does nothing.
+ * Answers a Dot's waiting rings: ends any call, makes the ringing Dot the Active Dot, calls it and
+ * opens its thread. The server hears that Dot's rings at the call's start and has the Dot report
+ * them. A Dot that is no longer in the list is called by no one: the pick-up does nothing.
  */
 export async function pickUpDotCall(
   environmentId: EnvironmentId | null,
@@ -488,8 +514,9 @@ export async function pickUpDotCall(
     return;
   }
   if (!dots.some((dot) => dot.id === dotId)) return;
-  if (useDotCallStore.getState().phase !== "idle") return;
-  await startDotCall(environmentId, dotId, true, openThread);
+  // The start ends any call first.
+  void setActiveDot(environmentId, dotId);
+  await startDotCall(environmentId, dotId, openThread);
 }
 
 /** Holding right Shift talks while the microphone is muted. */

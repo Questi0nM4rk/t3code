@@ -87,6 +87,7 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.terminalObserve
   | typeof WS_METHODS.dotCallEvents
   | typeof WS_METHODS.dotRings
+  | typeof WS_METHODS.dotActive
   | typeof WS_METHODS.dotList;
 
 export type EnvironmentStreamCommandRpcTag =

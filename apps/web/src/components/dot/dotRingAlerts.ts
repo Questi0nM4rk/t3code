@@ -34,8 +34,8 @@ export function ringMessageLine(message: string): string {
 /**
  * Toasts each new ring once, plus an OS notification under the thread's own tag when unfocused,
  * and closes both when the ring stops. Rings in the first list (a reload), and rings to the Dot in
- * a call, are left to the orb's count; a ring to another Dot during a call waits and is announced
- * when the call ends, if it still waits.
+ * a call, are left to the orb's count and the call's voice; a ring to any other Dot alerts at once,
+ * during a call too.
  */
 export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: AnyRouter) {
   const announced = new Set<string>();
@@ -56,8 +56,8 @@ export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: 
   // A call with a Dot answers every ring of that Dot at once, so their alerts go once the call
   // knows its Dot.
   const stopCallWatch = useDotCallStore.subscribe((state, previous) => {
-    // The rings that waited through the call are announced now, if they still wait.
-    if (state.phase === "idle" && previous.phase !== "idle" && latest !== null) {
+    // The rings that waited for the call's Dot to be known are announced now, if they still wait.
+    if (latest !== null && state.dotId !== previous.dotId) {
       consider(latest.environmentId, latest.rings);
     }
     if (state.phase === "idle" || state.dotId === null) return;
@@ -71,11 +71,10 @@ export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: 
         to: "/$environmentId/$threadId",
         params: { environmentId, threadId },
       });
+    // Ends any call, calls the ringing Dot and makes it the Active Dot.
     const pickUp = () => {
       withdraw(ring.id);
-      if (useDotCallStore.getState().phase === "idle") {
-        void pickUpDotCall(environmentId, ring.dotId, openThread);
-      }
+      void pickUpDotCall(environmentId, ring.dotId, openThread);
     };
     // The ringing Dot, from the list the app already holds; an alert never waits for it.
     const dot = AsyncResult.getOrElse(
@@ -143,15 +142,18 @@ export function startDotRingAlerts(registry: AtomRegistry.AtomRegistry, router: 
   } | null = null;
   /**
    * Announces each ring not announced yet. During a call, a ring to the Dot in the call is left to
-   * the voice; a ring to another Dot, or while the call's Dot is not known yet, waits for the end.
+   * the voice, and every ring waits while the call's Dot is not known yet.
    */
   const consider = (environmentId: EnvironmentId, rings: ReadonlyArray<DotRing>) => {
     const call = useDotCallStore.getState();
     for (const ring of rings) {
       if (announced.has(ring.id)) continue;
       if (call.phase !== "idle") {
-        if (call.dotId === ring.dotId) announced.add(ring.id);
-        continue;
+        if (call.dotId === null) continue;
+        if (call.dotId === ring.dotId) {
+          announced.add(ring.id);
+          continue;
+        }
       }
       announced.add(ring.id);
       announce(environmentId, ring);
