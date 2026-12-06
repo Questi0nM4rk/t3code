@@ -9,6 +9,7 @@ import {
   type DotCallStartResult,
   type DotCallTransfer,
   type DotCreateInput,
+  type DotDeleteInput,
   type DotEnsureResult,
   DotError,
   DotId,
@@ -18,6 +19,8 @@ import {
   type DotUpdateInput,
   type DotVoiceOptions,
   type DotVoiceOptionsInput,
+  type DotVoicePreviewInput,
+  type DotVoicePreviewResult,
   type DotVoiceSettings,
   MessageId,
   type ModelSelection,
@@ -35,6 +38,7 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -55,6 +59,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import { withCodexAppServerClient } from "../provider/CodexProvider.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import { agentsFileToWrite } from "./dotAgentsFile.ts";
+import { firstLanguageIsCzech, languageItems } from "./dotLanguages.ts";
 import { DotThreadIds, HiddenDotProjects } from "./dotThreads.ts";
 import { makeDotCalls, runCallSetup, sayWhileSlow, trackRelay } from "./DotCalls.ts";
 import {
@@ -98,6 +103,21 @@ const PICK_UP_REPORT_DELAY = "4 seconds";
 const PICK_UP_SPOKEN_TIMEOUT = "20 seconds";
 /** A hang-up or transfer the voice has not said by then ends the call anyway. */
 const LAST_LINE_TIMEOUT = "15 seconds";
+/**
+ * Codex lists these for realtime v3, but a call with any of them fails on the realtime handshake
+ * (404, every time, measured on all 26 listed voices): they are never offered nor taken.
+ */
+const BROKEN_VOICES: ReadonlySet<string> = new Set(["marin", "porto", "selva"]);
+/** What a voice preview says, and how it is told to say only that. */
+const PREVIEW_LINE = "Hi, this is how I sound.";
+const PREVIEW_INSTRUCTIONS =
+  "This is a short voice preview. Say only what T3 asks you to say, word for word, then stay silent.";
+/** Worded like the lines T3 hands the voice in a call, which it speaks. */
+const PREVIEW_ASK = `T3: Say this sentence to the user now, word for word, and nothing else: "${PREVIEW_LINE}"`;
+/** From the SDP answer to the line: a line in the first second after connecting is dropped. */
+const PREVIEW_SAY_DELAY = "3 seconds";
+/** The voice's transcript ends before its audio does; the session stays open for the rest. */
+const PREVIEW_AUDIO_TAIL = "3 seconds";
 
 const isDotError = Schema.is(DotError);
 
@@ -168,42 +188,38 @@ interface DotBase {
   readonly model: string;
 }
 
-const VOICE_SETTINGS: ReadonlyArray<keyof DotVoiceSettings> = [
-  "voice",
-  "model",
-  "reasoningEffort",
-  "serviceTier",
-];
+const VOICE_SETTINGS: ReadonlyArray<keyof DotVoiceSettings> = ["voice", "model", "serviceTier"];
 
-/** The settings an update must check: those that changed, and effort and tier under a new model. */
+/** The settings an update must check: those that changed, and the tier under a new model. */
 function changedVoiceSettings(
   stored: DotVoiceSettings,
   next: DotVoiceSettings,
 ): ReadonlySet<keyof DotVoiceSettings> {
   const changed = new Set(VOICE_SETTINGS.filter((key) => stored[key] !== next[key]));
-  if (changed.has("model")) {
-    changed.add("reasoningEffort");
-    changed.add("serviceTier");
-  }
+  if (changed.has("model")) changed.add("serviceTier");
   return changed;
 }
 
 /**
- * What a Dot's thread runs with: its base, the Dot's defaults (low effort), and the Dot's own
- * model, effort and service tier over them. Built from those alone, never from the thread's
- * options, so an option the Dot stopped setting goes.
+ * What a Dot's thread runs with: its base (the default model), low effort (each request sets its
+ * own), and the Dot's own model and service tier over them. Built from those alone, never from
+ * the thread's options, so a setting the Dot cleared returns to the default.
  */
 function dotSelection(base: DotBase, voice: DotVoiceSettings): ModelSelection {
-  let next: ModelSelection = {
+  const next: ModelSelection = {
     instanceId: base.instanceId,
     model: voice.model ?? base.model,
     options: [{ id: "reasoningEffort", value: "low" }],
   };
-  if (voice.reasoningEffort !== undefined) {
-    next = withOption(next, "reasoningEffort", voice.reasoningEffort);
-  }
-  if (voice.serviceTier !== undefined) next = withOption(next, "serviceTier", voice.serviceTier);
-  return next;
+  return voice.serviceTier === undefined
+    ? next
+    : withOption(next, "serviceTier", voice.serviceTier);
+}
+
+/** Another Dot already has this name, ignoring case, so "transfer me to Jeff" finds one Dot. */
+function nameTaken(list: ReadonlyArray<Dot>, name: string, self: DotId | null): boolean {
+  const key = name.toLowerCase();
+  return list.some((dot) => dot.id !== self && dot.name.toLowerCase() === key);
 }
 
 export class DotService extends Context.Service<
@@ -214,14 +230,21 @@ export class DotService extends Context.Service<
     /** A new Dot with its hidden folder, project and one thread. */
     readonly create: (input: DotCreateInput) => Effect.Effect<Dot, DotError>;
     readonly update: (input: DotUpdateInput) => Effect.Effect<Dot, DotError>;
-    /** Removes the Dot and archives its thread, so its history stays. */
-    readonly remove: (input: DotIdInput) => Effect.Effect<void, DotError>;
+    /**
+     * Ends the Dot's call, then removes the Dot: its thread archived and its project kept, hidden
+     * for good, or its project and threads deleted.
+     */
+    readonly remove: (input: DotDeleteInput) => Effect.Effect<void, DotError>;
     /** A Dot's hidden project and its one thread, created on first use. */
     readonly ensure: (input: DotIdInput) => Effect.Effect<DotEnsureResult, DotError>;
-    /** The voices Codex lists, and the model selection the Dot's thread runs with. */
+    /** The voices Codex lists, and the model selection the Dot's thread runs with by default. */
     readonly voiceOptions: (
       input: DotVoiceOptionsInput,
     ) => Effect.Effect<DotVoiceOptions, DotError>;
+    /** A short realtime session in that voice that says one sentence, then closes itself. */
+    readonly previewVoice: (
+      input: DotVoicePreviewInput,
+    ) => Effect.Effect<DotVoicePreviewResult, DotError>;
     readonly startCall: (input: DotCallStartInput) => Effect.Effect<DotCallStartResult, DotError>;
     readonly stopCall: (input: DotCallSessionInput) => Effect.Effect<void>;
     readonly callEvents: (input: DotCallSessionInput) => Stream.Stream<DotCallEvent, DotError>;
@@ -279,6 +302,11 @@ const make = Effect.gen(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const calls = yield* makeDotCalls;
   yield* Effect.addFinalizer(() => calls.stopAll);
+  // Each voice preview's own Codex session; a preview closes its own, these close at shutdown.
+  const previews = new Set<Scope.Closeable>();
+  yield* Effect.addFinalizer(() =>
+    Effect.forEach([...previews], (scope) => Scope.close(scope, Exit.void), { discard: true }),
+  );
   const ringQueue = yield* makeDotRingQueue(random.uuidV4());
 
   // The first Dot's folder; every other Dot's folder sits beside it as `<workspaceRoot>-<id>`.
@@ -319,19 +347,27 @@ const make = Effect.gen(function* () {
     return instances[0]!;
   });
 
+  /** A Codex instance and its fastest model, the model a Dot's thread runs while it sets none. */
+  const instanceBase = Effect.fn("DotService.instanceBase")(function* (
+    instanceId: ProviderInstanceId,
+  ) {
+    const instance = yield* providers.getInstance(instanceId);
+    if (instance === undefined) return yield* new DotError({ reason: "codex-unavailable" });
+    const model = pickDotModel((yield* instance.snapshot.getSnapshot).models);
+    if (model === undefined) return yield* new DotError({ reason: "codex-unavailable" });
+    return { instanceId, model: model.slug } satisfies DotBase;
+  });
+
   /** The owner's latest Codex instance and its fastest model: where a new Dot's thread starts. */
   const newDotBase = Effect.gen(function* () {
     const instances = yield* codexInstances;
     if (instances.length === 0) return yield* new DotError({ reason: "codex-unavailable" });
-    const instance = yield* latestCodexInstance(instances);
-    const model = pickDotModel((yield* instance.snapshot.getSnapshot).models);
-    if (model === undefined) return yield* new DotError({ reason: "codex-unavailable" });
-    return { instanceId: instance.instanceId, model: model.slug } satisfies DotBase;
+    return yield* instanceBase((yield* latestCodexInstance(instances)).instanceId);
   });
 
   /**
-   * Where a Dot runs: its thread's own instance and model while the thread can be read, else where
-   * a new Dot starts, as `ensure` would make its thread there.
+   * Where a Dot runs: its thread's own instance while the thread can be read, else where a new
+   * Dot starts, as `ensure` would make its thread there; and that instance's default model.
    */
   const dotBase = Effect.fn("DotService.dotBase")(function* (dot: Dot) {
     const records =
@@ -339,8 +375,7 @@ const make = Effect.gen(function* () {
         ? Option.none()
         : yield* threads.getThreadRecords(dot.threadId, []).pipe(Effect.option);
     if (Option.isNone(records)) return yield* newDotBase;
-    const { instanceId, model } = records.value.thread.modelSelection;
-    return { instanceId, model } satisfies DotBase;
+    return yield* instanceBase(records.value.thread.modelSelection.instanceId);
   });
 
   const enabledCodex = Effect.fn("DotService.enabledCodex")(function* (
@@ -354,7 +389,7 @@ const make = Effect.gen(function* () {
     return { instance, launch };
   });
 
-  /** The voices Codex lists for realtime v3 on that instance. */
+  /** The voices Codex lists for realtime v3 on that instance, but those that never connect. */
   const listVoices = Effect.fn("DotService.listVoices")(function* (instanceId: ProviderInstanceId) {
     const { launch } = yield* enabledCodex(instanceId);
     const listed = yield* withCodexAppServerClient({ ...launch, cwd: config.baseDir }).pipe(
@@ -367,7 +402,7 @@ const make = Effect.gen(function* () {
       }),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     );
-    return listed.voices.v3 ?? [];
+    return (listed.voices.v3 ?? []).filter((voice) => !BROKEN_VOICES.has(voice));
   });
 
   /**
@@ -379,7 +414,7 @@ const make = Effect.gen(function* () {
     voice: DotVoiceSettings,
     fields: ReadonlySet<keyof DotVoiceSettings>,
   ) {
-    if (fields.has("model") || fields.has("reasoningEffort") || fields.has("serviceTier")) {
+    if (fields.has("model") || fields.has("serviceTier")) {
       const { instance } = yield* enabledCodex(base.instanceId);
       const slug = voice.model ?? base.model;
       const model = (yield* instance.snapshot.getSnapshot).models.find(
@@ -394,9 +429,6 @@ const make = Effect.gen(function* () {
             descriptor.type === "select" &&
             descriptor.options.some((option) => option.id === value),
         );
-      if (fields.has("reasoningEffort") && !offers("reasoningEffort", voice.reasoningEffort)) {
-        return yield* new DotError({ reason: "unknown-effort", value: voice.reasoningEffort });
-      }
       if (fields.has("serviceTier") && !offers("serviceTier", voice.serviceTier)) {
         return yield* new DotError({ reason: "unknown-service-tier", value: voice.serviceTier });
       }
@@ -416,7 +448,7 @@ const make = Effect.gen(function* () {
     const existing = yield* fileSystem
       .readFileString(agentsPath)
       .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
-    const next = agentsFileToWrite(existing, dot.personality);
+    const next = agentsFileToWrite(existing, dot.name, dot.personality);
     if (next !== null) yield* fileSystem.writeFileString(agentsPath, next);
   });
 
@@ -579,8 +611,8 @@ const make = Effect.gen(function* () {
   const ensure = (input: DotIdInput) =>
     ensureDot(input.dotId).pipe(Effect.mapError(setupFailed), Effect.withSpan("DotService.ensure"));
 
-  // Read-only: a new Dot gets where new Dots start, a Dot its own settings over its base; no
-  // thread is made.
+  // Read-only: a new Dot gets where new Dots start, a Dot its own instance; the window shows the
+  // Dot's own settings over this default. No thread is made.
   const voiceOptions = Effect.fn("DotService.voiceOptions")(function* (
     input: DotVoiceOptionsInput,
   ) {
@@ -588,9 +620,14 @@ const make = Effect.gen(function* () {
     const base = dot === null ? yield* newDotBase : yield* dotBase(dot);
     return {
       voices: yield* listVoices(base.instanceId),
-      modelSelection: dotSelection(base, dot?.voice ?? {}),
+      modelSelection: dotSelection(base, {}),
     } satisfies DotVoiceOptions;
   }, Effect.mapError(setupFailed));
+
+  const checkName = (list: ReadonlyArray<Dot>, name: string, self: DotId | null) =>
+    nameTaken(list, name, self)
+      ? Effect.fail(new DotError({ reason: "name-taken", value: name }))
+      : Effect.void;
 
   // The record is saved first; its project and thread then come from the same path as `ensure`,
   // so a failure there is healed by the next `ensure`, never repeated as an orphan.
@@ -599,24 +636,29 @@ const make = Effect.gen(function* () {
     yield* checkVoice(yield* newDotBase, input.voice, new Set(VOICE_SETTINGS));
     const id = DotId.make(yield* random.uuidV4());
     yield* withStore((list) =>
-      save([
-        ...list,
-        {
-          ...input,
-          id,
-          workspaceRoot: `${workspaceRoot}-${id}`,
-          projectId: null,
-          threadId: null,
-        },
-      ]),
+      checkName(list, input.name, null).pipe(
+        Effect.andThen(
+          save([
+            ...list,
+            {
+              ...input,
+              id,
+              workspaceRoot: `${workspaceRoot}-${id}`,
+              projectId: null,
+              threadId: null,
+            },
+          ]),
+        ),
+      ),
     );
     yield* ensureDot(id);
     return yield* findDot(id);
   }, Effect.mapError(setupFailed));
 
-  // The record is saved first; AGENTS.md and the live thread's model selection then follow from
-  // it, compared with what the thread has now, so a retry or the next update reconciles. Only the
-  // voice settings that change are checked, so a rename never needs Codex.
+  // The record is saved first; AGENTS.md, the titles and the live thread's model selection then
+  // follow from it, compared with what the project and thread have now, so a retry or the next
+  // update reconciles. Only the voice settings that change are checked, so a rename never needs
+  // Codex. Edits during a call apply from the next call.
   const update = Effect.fn("DotService.update")(function* (input: DotUpdateInput) {
     yield* checkLook(input);
     const stored = yield* findDot(input.dotId);
@@ -626,6 +668,7 @@ const make = Effect.gen(function* () {
     yield* withStore((list) =>
       Effect.gen(function* () {
         const found = yield* find(list, dotId);
+        yield* checkName(list, settings.name, dotId);
         yield* save(
           list.map((candidate) => (candidate.id === dotId ? { ...found, ...settings } : candidate)),
         );
@@ -634,12 +677,29 @@ const make = Effect.gen(function* () {
     return yield* dotLocks.withLock(
       dotId,
       Effect.gen(function* () {
-        const { threadId } = yield* ensureDotLocked(dotId);
+        const { projectId, threadId } = yield* ensureDotLocked(dotId);
         const dot = yield* findDot(dotId);
         const { thread } = yield* threads.getThreadRecords(threadId, []);
-        // The thread keeps its own instance, and its model while the Dot sets none.
-        const { instanceId, model } = thread.modelSelection;
-        const modelSelection = dotSelection({ instanceId, model }, dot.voice);
+        // One name everywhere: the Dot's project and thread carry it too.
+        if (thread.title !== dot.name) {
+          yield* threads.dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make(`dot-title:${yield* random.uuidV4()}`),
+            threadId,
+            title: dot.name,
+          });
+        }
+        const project = yield* projects.getById(projectId);
+        if (Option.isSome(project) && project.value.title !== dot.name) {
+          yield* projects.update({
+            commandId: CommandId.make(`dot-project-title:${yield* random.uuidV4()}`),
+            projectId,
+            title: dot.name,
+          });
+        }
+        // The thread keeps its own instance; a model or tier the Dot does not set is the default.
+        const base = yield* instanceBase(thread.modelSelection.instanceId);
+        const modelSelection = dotSelection(base, dot.voice);
         if (!sameModelSelection(modelSelection, thread.modelSelection)) {
           yield* threads.dispatch({
             type: "thread.model-selection.set",
@@ -653,24 +713,41 @@ const make = Effect.gen(function* () {
     );
   }, Effect.mapError(setupFailed));
 
-  // The record goes first, so a failure after it leaves no Dot that cannot call; an archived
-  // thread stays archived.
-  const remove = (input: DotIdInput) =>
+  // The Dot's call ends first. Kept archived, the record moves to the deleted Dots first, which
+  // keeps its project hidden for good. Deleting everything removes the project first, so a
+  // failure leaves a Dot to delete again, never a project nothing hides.
+  const remove = (input: DotDeleteInput) =>
     dotLocks
       .withLock(
         input.dotId,
         Effect.gen(function* () {
+          yield* calls.stopDot(input.dotId);
+          if (input.keep === "everything") {
+            const target = yield* findDot(input.dotId);
+            const project = yield* projects.getByWorkspaceRoot(target.workspaceRoot);
+            if (Option.isSome(project)) {
+              yield* projects.delete({
+                commandId: CommandId.make(`dot-delete:${yield* random.uuidV4()}`),
+                projectId: project.value.id,
+                force: true,
+              });
+            }
+          }
           const dot = yield* withStore((list) =>
             Effect.gen(function* () {
               const found = yield* find(list, input.dotId);
               yield* save(
                 list.filter((candidate) => candidate.id !== found.id),
-                [...deleted, found],
+                input.keep === "archive" ? [...deleted, found] : deleted,
               );
               return found;
             }),
           );
           yield* ringQueue.drop(dot.id);
+          if (input.keep === "everything") {
+            yield* Effect.logInfo("Dot deleted with its project and threads", { dotId: dot.id });
+            return;
+          }
           // A thread that is gone or cannot be read leaves nothing to archive.
           const records =
             dot.threadId === null
@@ -813,11 +890,16 @@ const make = Effect.gen(function* () {
     const instance = yield* providers.getInstance(records.thread.providerInstanceId);
     const launch = instance?.enabled === true ? instance.codexAppServerLaunch : undefined;
     if (launch === undefined) return yield* new DotError({ reason: "codex-unavailable" });
-    const czech = ownerSpeaksCzech(
-      records.messages
-        .filter((message) => message.role === "user" && message.createdBy === "user")
-        .map((message) => message.text),
-    );
+    // The Dot's own languages decide T3's spoken lines; without them, the owner's written Czech.
+    const languages = dot.languages ?? [];
+    const czech =
+      languages.length > 0
+        ? firstLanguageIsCzech(languages)
+        : ownerSpeaksCzech(
+            records.messages
+              .filter((message) => message.role === "user" && message.createdBy === "user")
+              .map((message) => message.text),
+          );
 
     const sessionId = DotCallSessionId.make(yield* random.uuidV4());
     const scope = yield* Scope.make();
@@ -872,6 +954,7 @@ const make = Effect.gen(function* () {
     });
     yield* calls.begin({
       sessionId,
+      dotId: dot.id,
       // The Dot's own thread hangs up through `t3_dot_hang_up`, the same end as the voice's.
       hangUp: endAfterLastLine("Hung up by the Dot."),
       scope,
@@ -1069,7 +1152,7 @@ const make = Effect.gen(function* () {
         delegationAckFiller: false,
         transport: { type: "webrtc", sdp: input.sdp },
         realtimeStartInstructions: voiceInstructions(czech),
-        initialItems: [{ role: "developer", text: VOICE_GOODBYE }],
+        initialItems: [{ role: "developer", text: VOICE_GOODBYE }, ...languageItems(languages)],
         // Without one, Codex speaks in its default voice.
         ...(dot.voice.voice === undefined ? {} : { voice: dot.voice.voice }),
       });
@@ -1186,6 +1269,104 @@ const make = Effect.gen(function* () {
 
   const stopCall = (input: DotCallSessionInput) => calls.stop(input.sessionId);
 
+  // Its own Codex session, apart from the call slot, so a live call goes on. The session closes
+  // itself once the line is said, or when it fails.
+  const previewVoice = Effect.fn("DotService.previewVoice")(function* (
+    input: DotVoicePreviewInput,
+  ) {
+    const dot = input.dotId === null ? null : yield* findDot(input.dotId);
+    const base = dot === null ? yield* newDotBase : yield* dotBase(dot);
+    if (input.voice !== null && !(yield* listVoices(base.instanceId)).includes(input.voice)) {
+      return yield* new DotError({ reason: "unknown-voice", value: input.voice });
+    }
+    const { launch } = yield* enabledCodex(base.instanceId);
+    const scope = yield* Scope.make();
+    previews.add(scope);
+    const close = Effect.suspend(() => {
+      previews.delete(scope);
+      return Scope.close(scope, Exit.void);
+    });
+    const setup = Effect.gen(function* () {
+      const { client } = yield* withCodexAppServerClient({ ...launch, cwd: config.baseDir }).pipe(
+        Scope.provide(scope),
+      );
+      const answer = yield* Deferred.make<string, DotError>();
+      yield* Scope.addFinalizer(
+        scope,
+        Deferred.fail(answer, new DotError({ reason: "call-ended" })),
+      );
+      const said = yield* Deferred.make<string>();
+      yield* client.handleServerNotification("thread/realtime/sdp", (payload) =>
+        Deferred.succeed(answer, payload.sdp).pipe(Effect.asVoid),
+      );
+      yield* client.handleServerNotification("thread/realtime/error", (payload) =>
+        Deferred.fail(
+          answer,
+          new DotError({ reason: "refused", codexMessage: payload.message }),
+        ).pipe(Effect.asVoid),
+      );
+      yield* client.handleServerNotification("thread/realtime/transcript/done", (payload) =>
+        payload.role === "assistant"
+          ? Deferred.succeed(said, payload.text).pipe(Effect.asVoid)
+          : Effect.void,
+      );
+      const started = yield* client.raw
+        .request("thread/start", {
+          cwd: config.baseDir,
+          ephemeral: true,
+          sandbox: "read-only",
+          approvalPolicy: "never",
+        })
+        .pipe(Effect.flatMap(decodeStartedThread));
+      const threadId = started.thread.id;
+      yield* Scope.addFinalizer(
+        scope,
+        client.raw
+          .request("thread/realtime/stop", { threadId })
+          .pipe(Effect.timeout(REALTIME_STOP_TIMEOUT), Effect.ignore),
+      );
+      yield* client.raw.request("thread/realtime/start", {
+        threadId,
+        version: "v3",
+        outputModality: "audio",
+        delegationAckFiller: false,
+        transport: { type: "webrtc", sdp: input.sdp },
+        realtimeStartInstructions: PREVIEW_INSTRUCTIONS,
+        ...(input.voice === null ? {} : { voice: input.voice }),
+      });
+      const sdp = yield* Deferred.await(answer);
+      // Detached, as it closes the scope it would otherwise run in.
+      yield* Effect.sleep(PREVIEW_SAY_DELAY).pipe(
+        Effect.andThen(
+          client.raw.request("thread/realtime/appendText", {
+            threadId,
+            text: PREVIEW_ASK,
+            role: "developer",
+          }),
+        ),
+        Effect.andThen(Deferred.await(said).pipe(Effect.timeoutOption(PICK_UP_SPOKEN_TIMEOUT))),
+        Effect.tap((spoken) =>
+          Option.isSome(spoken)
+            ? Effect.logInfo("Dot voice preview said", { voice: input.voice, text: spoken.value })
+            : Effect.logWarning("The Dot voice preview stayed silent", { voice: input.voice }),
+        ),
+        Effect.andThen(Effect.sleep(PREVIEW_AUDIO_TAIL)),
+        Effect.catch((error) => Effect.logWarning("The Dot voice preview failed", { error })),
+        Effect.ensuring(close),
+        Effect.forkDetach,
+      );
+      return sdp;
+    }).pipe(
+      Effect.mapError((cause) =>
+        isDotError(cause) ? cause : new DotError({ reason: "refused", cause }),
+      ),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+    const sdp = yield* runCallSetup(setup, close);
+    yield* Effect.logInfo("Dot voice preview started", { voice: input.voice });
+    return { sdp } satisfies DotVoicePreviewResult;
+  }, Effect.mapError(setupFailed));
+
   const hangUp = Effect.fn("DotService.hangUp")(function* (threadId: ThreadId) {
     const known = yield* current.pipe(Effect.mapError(setupFailed));
     if (!known.some((dot) => dot.threadId === threadId)) {
@@ -1236,6 +1417,7 @@ const make = Effect.gen(function* () {
     remove,
     ensure,
     voiceOptions,
+    previewVoice,
     startCall,
     stopCall,
     callEvents,

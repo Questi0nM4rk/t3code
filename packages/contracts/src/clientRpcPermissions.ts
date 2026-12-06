@@ -93,6 +93,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.dotDelete]: AuthOrchestrationOperateScope,
   [WS_METHODS.dotEnsure]: AuthOrchestrationOperateScope,
   [WS_METHODS.dotVoiceOptions]: AuthOrchestrationOperateScope,
+  [WS_METHODS.dotVoicePreview]: AuthOrchestrationOperateScope,
   [WS_METHODS.dotCallStart]: AuthOrchestrationOperateScope,
   [WS_METHODS.dotCallStop]: AuthOrchestrationOperateScope,
   [WS_METHODS.dotCallEvents]: AuthOrchestrationOperateScope,

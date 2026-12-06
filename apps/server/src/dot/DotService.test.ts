@@ -478,7 +478,7 @@ it.effect("deletes a Dot by archiving its thread and removing its record", () =>
     });
     assert.isNotNull(jeff.threadId);
 
-    yield* dot.remove({ dotId: jeff.id });
+    yield* dot.remove({ dotId: jeff.id, keep: "archive" });
 
     const listed = yield* firstList(dot);
     assert.isFalse(listed.some((candidate) => candidate.id === jeff.id));
@@ -492,7 +492,7 @@ it.effect("keeps naming a deleted Dot's project and folder, also after a restart
     const dot = yield* buildDotService;
     const jeff = yield* dot.create(jeffSettings);
 
-    yield* dot.remove({ dotId: jeff.id });
+    yield* dot.remove({ dotId: jeff.id, keep: "archive" });
 
     for (const service of [dot, yield* buildDotService]) {
       assert.isTrue((yield* service.hiddenProjectIds).has(jeff.projectId!));
@@ -529,7 +529,7 @@ it.effect("refuses a ring to a Dot deleted while the ring read its thread's titl
       .ring({ dotId: jeff.id, threadId: ThreadId.make("thread-build"), message: "Done." })
       .pipe(Effect.flip, Effect.forkChild);
     yield* Deferred.await(reading);
-    yield* dot.remove({ dotId: jeff.id });
+    yield* dot.remove({ dotId: jeff.id, keep: "archive" });
     yield* Deferred.succeed(gate, undefined);
 
     assert.strictEqual((yield* Fiber.join(ring)).reason, "not-found");
@@ -579,7 +579,7 @@ it.effect("deletes a Dot whose thread is archived already", () =>
     const jeff = yield* dot.create(jeffSettings);
     yield* archive(jeff.threadId!);
 
-    yield* dot.remove({ dotId: jeff.id });
+    yield* dot.remove({ dotId: jeff.id, keep: "archive" });
 
     const listed = yield* firstList(dot);
     assert.isFalse(listed.some((candidate) => candidate.id === jeff.id));
@@ -928,37 +928,38 @@ it.effect("fails the window's voice listing when Codex does not answer, and ends
   }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
 );
 
-it.effect("refuses a voice Codex does not list, and an effort or tier the model lacks", () =>
-  Effect.gen(function* () {
-    const codex = yield* makeFakeCodex();
-    const dot = yield* buildDotServiceOnFakeCodex(codex.spawner);
-    const refused = (voice: DotVoiceSettings) =>
-      dot.create({ ...jeffSettings, voice }).pipe(
-        Effect.flip,
-        Effect.map((error) => [error.reason, error.value]),
-      );
+it.effect(
+  "refuses a voice Codex does not list or that never connects, and a tier the model lacks",
+  () =>
+    Effect.gen(function* () {
+      const codex = yield* makeFakeCodex();
+      const dot = yield* buildDotServiceOnFakeCodex(codex.spawner);
+      const refused = (voice: DotVoiceSettings) =>
+        dot.create({ ...jeffSettings, voice }).pipe(
+          Effect.flip,
+          Effect.map((error) => [error.reason, error.value]),
+        );
 
-    assert.deepStrictEqual(yield* refused({ voice: "nobody" }), ["unknown-voice", "nobody"]);
-    // gpt-6-luna offers efforts up to max, and the tiers default and priority.
-    assert.deepStrictEqual(yield* refused({ model: "gpt-6-luna", reasoningEffort: "ultra" }), [
-      "unknown-effort",
-      "ultra",
-    ]);
-    assert.deepStrictEqual(yield* refused({ model: "gpt-6-luna", serviceTier: "flex" }), [
-      "unknown-service-tier",
-      "flex",
-    ]);
-    assert.deepStrictEqual(yield* refused({ model: "gpt-0" }), ["unknown-model", "gpt-0"]);
-    const jeff = yield* dot.create(jeffSettings);
-    const update = yield* dot
-      .update({ ...jeffSettings, dotId: jeff.id, voice: { voice: "nobody" } })
-      .pipe(Effect.flip);
-    assert.strictEqual(update.reason, "unknown-voice");
-    assert.strictEqual(
-      (yield* firstList(dot)).filter((candidate) => candidate.name === "Jeff").length,
-      1,
-    );
-  }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
+      assert.deepStrictEqual(yield* refused({ voice: "nobody" }), ["unknown-voice", "nobody"]);
+      // Codex lists marin, but a call with it fails on the realtime handshake.
+      assert.deepStrictEqual(yield* refused({ voice: "marin" }), ["unknown-voice", "marin"]);
+      assert.notInclude((yield* dot.voiceOptions({ dotId: null })).voices, "marin");
+      // gpt-6-luna offers the tiers default and priority.
+      assert.deepStrictEqual(yield* refused({ model: "gpt-6-luna", serviceTier: "flex" }), [
+        "unknown-service-tier",
+        "flex",
+      ]);
+      assert.deepStrictEqual(yield* refused({ model: "gpt-0" }), ["unknown-model", "gpt-0"]);
+      const jeff = yield* dot.create(jeffSettings);
+      const update = yield* dot
+        .update({ ...jeffSettings, dotId: jeff.id, voice: { voice: "nobody" } })
+        .pipe(Effect.flip);
+      assert.strictEqual(update.reason, "unknown-voice");
+      assert.strictEqual(
+        (yield* firstList(dot)).filter((candidate) => candidate.name === "Jeff").length,
+        1,
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
 );
 
 it.effect("clears a tier the Dot no longer sets from its thread when the model changes", () =>
@@ -967,7 +968,7 @@ it.effect("clears a tier the Dot no longer sets from its thread when the model c
     const dot = yield* buildDotService;
     const jeff = yield* dot.create({
       ...jeffSettings,
-      voice: { model: "gpt-6.2-sol", reasoningEffort: "high", serviceTier: "priority" },
+      voice: { model: "gpt-6.2-sol", serviceTier: "priority" },
     });
     const optionsOf = (threadId: ThreadId) =>
       threads

@@ -86,6 +86,12 @@ export const dotVoiceOptions = createEnvironmentRpcCommand(connectionAtomRuntime
   tag: WS_METHODS.dotVoiceOptions,
 });
 
+/** A short realtime session that says one sentence in a voice, then closes itself. */
+export const dotVoicePreview = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:dot:voice-preview",
+  tag: WS_METHODS.dotVoicePreview,
+});
+
 export const dotEnsure = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "environment-data:dot:ensure",
   tag: WS_METHODS.dotEnsure,

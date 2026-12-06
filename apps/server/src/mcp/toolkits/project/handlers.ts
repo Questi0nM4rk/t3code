@@ -19,6 +19,7 @@ import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
+import { HiddenDotProjects } from "../../../dot/dotThreads.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import { mutateProjectWithClone } from "../../../project/ProjectMutation.ts";
@@ -199,7 +200,9 @@ const withSavedDefaultModel = Effect.gen(function* () {
   };
 });
 
-export const layer = McpToolAccess.toLayer(ProjectToolkit, {
+const makeHandlers = (
+  hiddenDotProjects: Effect.Effect<ReadonlySet<ProjectId>>,
+): McpToolAccess.Handlers<(typeof ProjectToolkit)["tools"]> => ({
   t3_thread_launch: McpToolAccess.startsThreads(
     (input) => input,
     (input, { runtimeMode, interactionMode, linkOrigin }) =>
@@ -472,7 +475,14 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       const page = yield* projects
         .listPage({ cursor: input.cursor ?? 0, limit: input.limit ?? 20 })
         .pipe(Effect.mapError(unavailable));
-      return { ...page, projects: page.projects.map(yield* withSavedDefaultModel) };
+      // A Dot's project is reached through t3_dot_list and t3_dot_call, never listed.
+      const hidden = yield* hiddenDotProjects;
+      return {
+        ...page,
+        projects: page.projects
+          .filter((project) => !hidden.has(project.id))
+          .map(yield* withSavedDefaultModel),
+      };
     }),
   ),
   t3_project_read: McpToolAccess.reads((input) =>
@@ -587,3 +597,11 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
     { linkedCallers: "allowed" },
   ),
 });
+
+// The projects of the Dots, captured when the layer is built, as the thread tools do.
+export const layer = McpToolAccess.toLayer(
+  ProjectToolkit,
+  Effect.gen(function* () {
+    return makeHandlers(yield* HiddenDotProjects);
+  }),
+);
