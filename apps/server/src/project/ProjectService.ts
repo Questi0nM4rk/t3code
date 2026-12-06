@@ -162,6 +162,8 @@ export class ProjectService extends Context.Service<
     readonly listPage: (input: {
       readonly cursor: number;
       readonly limit: number;
+      /** Projects left out before paging, so no page comes back short because of them. */
+      readonly exclude?: ReadonlySet<ProjectId>;
     }) => Effect.Effect<
       { readonly projects: ReadonlyArray<Project>; readonly nextCursor: number | null },
       ProjectOperationError
@@ -659,8 +661,10 @@ export const make = Effect.gen(function* () {
   });
 
   const listPage: ProjectService["Service"]["listPage"] = Effect.fn("ProjectService.listPage")(
-    function* ({ cursor, limit }) {
-      const rows = (yield* listRows).filter((project) => project.deletedAt === null);
+    function* ({ cursor, limit, exclude }) {
+      const rows = (yield* listRows).filter(
+        (project) => project.deletedAt === null && exclude?.has(project.projectId) !== true,
+      );
       const projects = yield* Effect.forEach(
         rows.slice(cursor, cursor + limit),
         (row) =>

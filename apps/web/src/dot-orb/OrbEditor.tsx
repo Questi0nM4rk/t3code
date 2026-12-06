@@ -184,9 +184,9 @@ export function OrbEditor({
   };
 
   return (
-    <div className="grid gap-6 md:grid-cols-[minmax(0,15rem)_minmax(0,1fr)]">
-      {/* Two columns: the preview stays in view while the column beside it scrolls. */}
-      <div className="grid gap-3 md:sticky md:top-0 md:self-start">
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-6 md:grid-cols-[minmax(0,15rem)_minmax(0,1fr)]">
+      {/* The preview stays in view while the fields scroll: beside them, or above them when narrow. */}
+      <div className="sticky top-0 z-10 grid grid-cols-[minmax(0,1fr)] gap-3 self-start max-md:bg-popover max-md:pb-3">
         <OrbPreview look={value} onChange={onChange} />
         {orbLookProblems(value).length > 0 ? (
           <p aria-live="polite" className="text-sm text-destructive-foreground">

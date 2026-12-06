@@ -22,33 +22,64 @@ export const DotLook = Schema.Struct({
 });
 export type DotLook = typeof DotLook.Type;
 
-/** How a Dot sounds and thinks; an absent field keeps what the Dot uses without it. */
+/**
+ * How a Dot sounds and runs; an absent field is the default, so a new default reaches every Dot
+ * that never set one. Reasoning effort is picked per request, never set.
+ */
 export const DotVoiceSettings = Schema.Struct({
   /** A voice Codex lists for realtime calls. */
   voice: Schema.optionalKey(TrimmedNonEmptyString),
   /** The model of the Dot's thread. */
   model: Schema.optionalKey(TrimmedNonEmptyString),
-  /** The `reasoningEffort` option of the Dot's thread. */
-  reasoningEffort: Schema.optionalKey(TrimmedNonEmptyString),
   /** The `serviceTier` option of the Dot's thread, the model's Codex service tier. */
   serviceTier: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type DotVoiceSettings = typeof DotVoiceSettings.Type;
 
 export const DOT_PERSONALITY_MAX_LENGTH = 4000;
+/** A longer name breaks the Dot's tile. */
+export const DOT_NAME_MAX_LENGTH = 32;
+export const DOT_LANGUAGE_MAX_LENGTH = 40;
+export const DOT_LANGUAGES_MAX = 10;
 
-export const DotSettings = Schema.Struct({
-  name: TrimmedNonEmptyString,
+/** One line of text: a newline or another control character cannot pose as structure. */
+const NoControlCharacters = Schema.isPattern(/^\P{Cc}*$/u);
+
+/** Trimmed, 1 to 32 characters, one line; unique among the Dots ignoring case, which the server checks. */
+export const DotName = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(DOT_NAME_MAX_LENGTH),
+  NoControlCharacters,
+);
+
+const dotSettingFields = {
   look: DotLook,
-  /** Added to the Dot's AGENTS.md under the shared Dot instructions; empty adds nothing. */
+  /** Who the Dot is, in the owner's words, in its AGENTS.md; empty says only its name. */
   personality: Schema.String.check(Schema.isMaxLength(DOT_PERSONALITY_MAX_LENGTH)),
   voice: DotVoiceSettings,
+};
+
+/** The settings a create or an update sends; the server also drops repeated languages. */
+export const DotSettings = Schema.Struct({
+  name: DotName,
+  ...dotSettingFields,
+  /** The languages the owner speaks with this Dot, the first one first; absent is none. */
+  languages: Schema.optionalKey(
+    Schema.Array(
+      TrimmedNonEmptyString.check(Schema.isMaxLength(DOT_LANGUAGE_MAX_LENGTH), NoControlCharacters),
+    ).check(Schema.isMaxLength(DOT_LANGUAGES_MAX)),
+  ),
 });
 export type DotSettings = typeof DotSettings.Type;
 
-/** One Dot: its settings, its hidden folder, and the hidden project and one thread it talks in. */
+/**
+ * One Dot: its settings, its hidden folder, and the hidden project and one thread it talks in.
+ * Stored names and languages decode as written before the input limits, so an older dots.json
+ * still reads.
+ */
 export const Dot = Schema.Struct({
-  ...DotSettings.fields,
+  name: TrimmedNonEmptyString,
+  ...dotSettingFields,
+  languages: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
   id: DotId,
   workspaceRoot: TrimmedNonEmptyString,
   /** Null until the Dot is first used and its project and thread exist. */
@@ -69,17 +100,42 @@ export type DotUpdateInput = typeof DotUpdateInput.Type;
 export const DotIdInput = Schema.Struct({ dotId: DotId });
 export type DotIdInput = typeof DotIdInput.Type;
 
+/**
+ * `archive` keeps the Dot's project and archived thread, hidden for good; `everything` deletes
+ * the project and its threads.
+ */
+export const DotDeleteInput = Schema.Struct({
+  dotId: DotId,
+  keep: Schema.Literals(["archive", "everything"]),
+});
+export type DotDeleteInput = typeof DotDeleteInput.Type;
+
 /** What the create and edit window offers; a new Dot's `dotId` is null. */
 export const DotVoiceOptionsInput = Schema.Struct({ dotId: Schema.NullOr(DotId) });
 export type DotVoiceOptionsInput = typeof DotVoiceOptionsInput.Type;
 
 export const DotVoiceOptions = Schema.Struct({
-  /** The voices Codex lists for the Dot's realtime calls. */
+  /** The voices Codex lists for the Dot's realtime calls that connect. */
   voices: Schema.Array(TrimmedNonEmptyString),
-  /** What the Dot's thread runs with: its model, effort and service tier, on this Codex instance. */
+  /** What the Dot's thread runs with while the Dot sets no model or tier, on its Codex instance. */
   modelSelection: ModelSelection,
 });
 export type DotVoiceOptions = typeof DotVoiceOptions.Type;
+
+/** A browser's audio offer is a few kilobytes; far more is no offer. */
+const DOT_PREVIEW_SDP_MAX_LENGTH = 64 * 1024;
+
+/** A short realtime session that says one sentence in a voice; null is Codex's default voice. */
+export const DotVoicePreviewInput = Schema.Struct({
+  dotId: Schema.NullOr(DotId),
+  voice: Schema.NullOr(TrimmedNonEmptyString),
+  /** The browser's complete SDP offer; it ends in CRLF and is never trimmed. */
+  sdp: Schema.String.check(Schema.isMaxLength(DOT_PREVIEW_SDP_MAX_LENGTH)),
+});
+export type DotVoicePreviewInput = typeof DotVoicePreviewInput.Type;
+
+export const DotVoicePreviewResult = Schema.Struct({ sdp: Schema.String });
+export type DotVoicePreviewResult = typeof DotVoicePreviewResult.Type;
 
 export const DotEnsureInput = DotIdInput;
 export type DotEnsureInput = typeof DotEnsureInput.Type;
@@ -185,8 +241,8 @@ export class DotError extends Schema.TaggedError<DotError>()("DotError", {
     "codex-timeout",
     "unknown-voice",
     "unknown-model",
-    "unknown-effort",
     "unknown-service-tier",
+    "name-taken",
   ]),
   /** Codex's own words when it refused the call. */
   codexMessage: Schema.optional(Schema.String),
@@ -220,10 +276,10 @@ export class DotError extends Schema.TaggedError<DotError>()("DotError", {
         return `Codex has no voice "${this.value}" for calls.`;
       case "unknown-model":
         return `Codex has no model "${this.value}".`;
-      case "unknown-effort":
-        return `The model has no reasoning effort "${this.value}".`;
       case "unknown-service-tier":
         return `The model has no speed "${this.value}".`;
+      case "name-taken":
+        return `Another Dot is named "${this.value}".`;
     }
   }
 }

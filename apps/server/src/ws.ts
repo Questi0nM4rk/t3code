@@ -3114,6 +3114,7 @@ export const layerWsRpc = (
         [WS_METHODS.dotDelete]: (input) => dot.remove(input),
         [WS_METHODS.dotEnsure]: (input) => dot.ensure(input),
         [WS_METHODS.dotVoiceOptions]: (input) => dot.voiceOptions(input),
+        [WS_METHODS.dotVoicePreview]: (input) => dot.previewVoice(input),
         [WS_METHODS.dotCallStart]: (input) => dot.startCall(input),
         [WS_METHODS.dotCallStop]: (input) => dot.stopCall(input),
         [WS_METHODS.dotCallEvents]: (input) => dot.callEvents(input),

@@ -115,7 +115,7 @@ function reportFailure(title: string, error: unknown) {
   toastManager.add({ type: "error", title, description });
 }
 
-function waitForIceGathering(pc: RTCPeerConnection): Promise<void> {
+export function waitForIceGathering(pc: RTCPeerConnection): Promise<void> {
   if (pc.iceGatheringState === "complete") return Promise.resolve();
   return new Promise((resolve) => {
     const timer = setTimeout(done, ICE_GATHERING_TIMEOUT_MS);
