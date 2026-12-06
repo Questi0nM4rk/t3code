@@ -77,7 +77,10 @@ describe("reduceDotCallView", () => {
   });
 
   it("keeps the transfer the call closed with, for the client to call that Dot", () => {
-    const transfer = { dotId: DotId.make("jeff"), handover: "The owner wants the build status." };
+    const transfer = {
+      dotId: DotId.make("jeff"),
+      handover: { fromDotId: DotId.make("dot"), text: "The owner wants the build status." },
+    };
     const view = play([{ type: "closed", reason: "Transferred to Jeff.", transfer }]);
     expect(view).toMatchObject({ closed: true, closedReason: "Transferred to Jeff.", transfer });
   });

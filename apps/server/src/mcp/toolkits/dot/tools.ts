@@ -55,7 +55,9 @@ const DotHangUpTool = Tool.make("t3_dot_hang_up", {
   description:
     'End your live voice call. Only when the owner explicitly ends it ("bye", "that\'s all", "to je vše"); never on your own, never on silence. The call ends after the voice says your answer.',
   // No `parameters`: an explicit empty Schema.Struct({}) is not a valid MCP input schema.
-  success: Schema.Struct({ status: Schema.Literals(["hanging-up", "already-ending", "no-call"]) }),
+  success: Schema.Struct({
+    status: Schema.Literals(["hanging-up", "already-ending", "not-asked", "no-call"]),
+  }),
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
   dependencies: [

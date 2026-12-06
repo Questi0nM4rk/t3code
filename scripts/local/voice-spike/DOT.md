@@ -39,7 +39,7 @@
   is the loop's first round.
 - Picking up opens the Dot's thread and starts a call. When rings wait at the call's start, the
   server sends the Dot thread one spoken message that lists them (title, id, message), and hands the answer to the voice as developer context that asks it to
-  tell the owner now (`T3: The owner picked up because threads called him. Tell him this report
+  tell the owner now (`T3: The owner picked up because threads called them. Tell them this report
   now ...`). The rings clear only when the voice says something within 20 s that shares at least
   two words with the report; otherwise they keep ringing.
   Measured over six pick-ups each: the report as speakable text (`appendSpeech`) was spoken 3 of 6;
@@ -59,12 +59,15 @@
   model itself: the voice hands each request to the helper, which picks one tool. `hang_up` ends
   the call, only on the owner's explicit end. `list_dots` names the Dots. `who_called` names this
   Dot's rings still waiting and those its voice reported in this call. `transfer` takes a Dot's
-  name (matched without case) and a handover; an unknown Dot or this Dot is refused with a spoken
-  reason. Hang-up and transfer end the call once the helper's turn ended and the voice said its
-  next line (or after 15 s); a transfer's `closed` event names the Dot and the handover, the
-  client calls that Dot at once with it, and that call hands the voice the handover as a developer
-  line 4 s after the answer, before any ring report, so the Dot speaks first. The handover never
-  enters the Dot's thread. No mute tool: the owner mutes.
+  name (matched without case, else the one Dot within 2 letters or sounding alike) and a
+  handover; an unknown Dot or this Dot is refused with a spoken reason. Hang-up (the helper's and
+  the Dot thread's `t3_dot_hang_up`) and transfer run only when the owner's last transcribed words
+  ask for it, so a thread's text never ends or moves a call. They end the call once the helper's
+  turn ended and the voice said its next line (or after 15 s); the owner speaking before then
+  cancels the end. A transfer's `closed` event names the Dot and the handover with the Dot it came
+  from; the client calls that Dot at once with it, and that call hands the voice the handover as a
+  developer line right after the answer, before any ring report, so the Dot speaks first. The
+  handover never enters the Dot's thread. No mute tool: the owner mutes.
 - Its look comes from `apps/web/src/dot-orb/`: a seeded blob with a face, light colours that keep
   7:1 contrast against the face, and an editor. The look is seeded from the Dot thread's id until
   each Dot stores its own.

@@ -21,7 +21,7 @@ const openCall = Effect.fn(function* (id: string, onClose: Effect.Effect<void> =
     call: {
       sessionId: DotCallSessionId.make(id),
       dotId: DotId.make("dot"),
-      hangUp: Effect.succeed(true),
+      hangUp: Effect.succeed("hanging-up" as const),
       scope,
       events,
     },

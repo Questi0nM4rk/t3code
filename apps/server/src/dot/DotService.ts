@@ -39,6 +39,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -74,7 +75,7 @@ import {
   relayAnswer,
   spokenLines,
   spokenMessage,
-  VOICE_GOODBYE,
+  VOICE_HAND_ON,
   voiceInstructions,
 } from "./dotRelay.ts";
 import { makeDotRingQueue, pickUpRequest, runRingReports } from "./dotRings.ts";
@@ -85,6 +86,8 @@ import {
   DOT_WHO_CALLED_TOOL,
   handoverLine,
   listDotsText,
+  ownerAsksTransfer,
+  ownerEndsCall,
   pickTransfer,
   voiceToolLines,
   whoCalledText,
@@ -279,11 +282,12 @@ export class DotService extends Context.Service<
     /**
      * A Dot's own thread ends the call whose relay started its running turn, as the voice's
      * `hang_up` does: after the voice's next line. `no-call` when that call is over or the turn
-     * is no call's relay; `already-ending` when the call's end was already claimed.
+     * is no call's relay; `already-ending` when the call's end was already claimed; `not-asked`
+     * when the owner's last spoken words do not end the call.
      */
     readonly hangUp: (
       threadId: ThreadId,
-    ) => Effect.Effect<"hanging-up" | "already-ending" | "no-call", DotError>;
+    ) => Effect.Effect<"hanging-up" | "already-ending" | "not-asked" | "no-call", DotError>;
     /** Every live Dot's own thread; empty while the Dots cannot be read. */
     readonly threadIds: Effect.Effect<ReadonlySet<ThreadId>>;
     /** Every Dot as an agent picks one: the first line of its personality, and its live call. */
@@ -941,6 +945,17 @@ const make = Effect.gen(function* () {
     const { threadId: dotThreadId } = yield* ensure({ dotId: input.dotId });
     const dot = yield* findDot(input.dotId).pipe(Effect.mapError(setupFailed));
     const dotRoot = dot.workspaceRoot;
+    // The Dot a transferred call came from, deleted ones included: the handover names it.
+    const handover =
+      input.handover === undefined
+        ? null
+        : {
+            text: input.handover.text,
+            from: (yield* find(
+              [...(yield* current.pipe(Effect.mapError(setupFailed))), ...deleted],
+              input.handover.fromDotId,
+            )).name,
+          };
     const records = yield* threads
       .getThreadRecords(dotThreadId, ["messages"])
       .pipe(Effect.mapError(setupFailed));
@@ -988,26 +1003,84 @@ const make = Effect.gen(function* () {
     );
     // The voice's lines and the helper's turn ends, in the order Codex sent them.
     const callSignals = yield* PubSub.unbounded<"said" | "turn-done">();
+    // The owner's speech. Each finished utterance goes to one tool call only, and hang-up and
+    // transfer run only on the words their own call took: never on words still being spoken, nor
+    // on words an earlier call already answered. A newer utterance cancels a pending end.
+    let ownerUtterances = 0;
+    let ownerWords = "";
+    let ownerWordsTaken = true;
+    let ownerSpeaking = false;
+    let ownerDone = yield* Deferred.make<void>();
+    // The owner's words the newest voice tool call took; the thread's hang-up checks these.
+    let ownerAsked = "";
+    // A tool call can come before the owner's words are final; it waits for them this long.
+    const takeOwnerWords = Effect.gen(function* () {
+      if (ownerSpeaking) yield* Deferred.await(ownerDone).pipe(Effect.timeoutOption("5 seconds"));
+      ownerAsked = ownerSpeaking || ownerWordsTaken ? "" : ownerWords;
+      ownerWordsTaken = true;
+      return ownerAsked;
+    });
+    // The end claimed and not yet run, the utterance that was newest when it was claimed, and the
+    // Dot that was Active before a transfer, set Active again if the owner takes it back.
+    type PendingEnd = {
+      readonly utterance: number;
+      readonly activeBefore: DotId | null | undefined;
+      fiber: Fiber.Fiber<unknown, unknown> | null;
+    };
+    let pendingEnd: PendingEnd | null = null;
     // Hang-up and transfer claim the end at once, then end the call once the voice said the
     // helper's answer: the end of the helper's turn, then the voice's next line; or after
     // LAST_LINE_TIMEOUT. The signals are subscribed before the tool answers, so none is missed.
     // A later end request finds the end claimed and changes nothing.
     const endAfterLastLine = Effect.fn("DotService.endAfterLastLine")(function* (
       reason: string,
-      transfer?: DotCallTransfer,
+      transfer?: { readonly to: DotCallTransfer; readonly activeBefore: DotId | null },
     ) {
-      if (!(yield* claimEnd(reason, transfer))) return false;
+      if (!(yield* claimEnd(reason, transfer?.to))) return false;
+      const pending: PendingEnd = {
+        utterance: ownerUtterances,
+        activeBefore: transfer?.activeBefore,
+        fiber: null,
+      };
+      pendingEnd = pending;
       const signals = yield* PubSub.subscribe(callSignals).pipe(Scope.provide(scope));
-      yield* Stream.fromSubscription(signals).pipe(
+      // The end is committed in one step with the check that it is still pending, so the owner's
+      // speech either cancels it before that step or finds it gone.
+      const commit = Effect.suspend(() => {
+        if (pendingEnd !== pending) return Effect.void;
+        pendingEnd = null;
+        return stopCall;
+      }).pipe(Effect.uninterruptible);
+      pending.fiber = yield* Stream.fromSubscription(signals).pipe(
         Stream.dropWhile((signal) => signal !== "turn-done"),
         Stream.filter((signal) => signal === "said"),
         Stream.take(1),
         Stream.runDrain,
         Effect.timeoutOption(LAST_LINE_TIMEOUT),
-        Effect.andThen(stopCall),
+        Effect.andThen(commit),
         Effect.forkIn(scope),
       );
       return true;
+    });
+    // The owner talking after a hang-up or transfer was asked for takes it back.
+    const ownerBeganSpeaking = Effect.gen(function* () {
+      ownerUtterances += 1;
+      ownerWordsTaken = true;
+      ownerAsked = "";
+      ownerDone = yield* Deferred.make<void>();
+      const pending = pendingEnd;
+      if (pending === null || ownerUtterances <= pending.utterance) return;
+      pendingEnd = null;
+      ending = null;
+      if (pending.fiber !== null) yield* Fiber.interrupt(pending.fiber);
+      if (pending.activeBefore !== undefined && pending.activeBefore !== null) {
+        yield* setActive({ dotId: pending.activeBefore }).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("The Active Dot before the transfer was not set back", { error }),
+          ),
+        );
+      }
+      yield* Effect.logInfo("Dot call end cancelled: the owner spoke", { sessionId });
     });
     // Under the Dot's lock, where `remove` stops the Dot's call: a delete during setup either
     // finds this call to stop, or leaves no Dot and the call never starts.
@@ -1020,8 +1093,15 @@ const make = Effect.gen(function* () {
             calls.begin({
               sessionId,
               dotId: dot.id,
-              // The Dot's own thread hangs up through `t3_dot_hang_up`, the same end as the voice's.
-              hangUp: endAfterLastLine("Hung up by the Dot."),
+              // The Dot's own thread hangs up through `t3_dot_hang_up`, the same end as the
+              // voice's, and only on the owner's own words: a ring it reports never ends the call.
+              hangUp: Effect.suspend(() =>
+                ownerEndsCall(ownerAsked, dot.name)
+                  ? endAfterLastLine("Hung up by the Dot.").pipe(
+                      Effect.map((claimed) => (claimed ? "hanging-up" : "already-ending")),
+                    )
+                  : Effect.succeed("not-asked"),
+              ),
               scope,
               events,
             }),
@@ -1064,11 +1144,22 @@ const make = Effect.gen(function* () {
       yield* client.handleServerNotification("thread/realtime/closed", (payload) =>
         endCall(payload.reason ?? null),
       );
-      yield* client.handleServerNotification("thread/realtime/transcript/delta", (payload) =>
-        payload.role === "user" || payload.role === "assistant"
-          ? emit({ type: "transcript.delta", role: payload.role, delta: payload.delta })
-          : Effect.void,
-      );
+      yield* client.handleServerNotification("thread/realtime/transcript/delta", (payload) => {
+        if (payload.role !== "user" && payload.role !== "assistant") return Effect.void;
+        const emitted = emit({
+          type: "transcript.delta",
+          role: payload.role,
+          delta: payload.delta,
+        });
+        if (payload.role !== "user" || payload.delta.trim() === "") return emitted;
+        return Effect.gen(function* () {
+          if (!ownerSpeaking) {
+            ownerSpeaking = true;
+            yield* ownerBeganSpeaking;
+          }
+          yield* emitted;
+        });
+      });
       // What the voice said, so the pick-up knows its report was spoken.
       const voiceSaid = yield* PubSub.unbounded<string>();
       yield* client.handleServerNotification("thread/realtime/transcript/done", (payload) =>
@@ -1078,7 +1169,16 @@ const make = Effect.gen(function* () {
               Effect.andThen(PubSub.publish(callSignals, "said")),
             )
           : payload.role === "user"
-            ? emit({ type: "transcript.done", role: payload.role, text: payload.text })
+            ? Effect.gen(function* () {
+                if (payload.text.trim() !== "") {
+                  if (!ownerSpeaking) yield* ownerBeganSpeaking;
+                  ownerWords = payload.text;
+                  ownerWordsTaken = false;
+                }
+                ownerSpeaking = false;
+                yield* Deferred.succeed(ownerDone, undefined);
+                yield* emit({ type: "transcript.done", role: "user", text: payload.text });
+              })
             : Effect.void,
       );
       const started = yield* client.raw
@@ -1137,8 +1237,22 @@ const make = Effect.gen(function* () {
           return Effect.gen(function* () {
             // The arguments carry the owner's words, so only the tool is logged.
             yield* Effect.logInfo(`Dot voice tool: ${payload.tool}`, { sessionId });
+            // Only the owner's own last words can end or move the call, never a thread's text.
+            const asked = yield* takeOwnerWords;
+            const refused = (tool: string) =>
+              Effect.logInfo(
+                `Dot voice tool refused: ${tool}, the owner's last words did not ask`,
+                {
+                  sessionId,
+                  ownerWords: asked.length,
+                },
+              );
             switch (payload.tool) {
               case DOT_HANG_UP_TOOL.name:
+                if (!ownerEndsCall(asked, dot.name)) {
+                  yield* refused(payload.tool);
+                  return toolLines.notEnding;
+                }
                 yield* endAfterLastLine("Hung up by the voice.");
                 return toolLines.bye;
               case DOT_LIST_DOTS_TOOL.name:
@@ -1151,6 +1265,11 @@ const make = Effect.gen(function* () {
                   dot.id,
                 );
                 if (!picked.ok) return picked.text;
+                if (!ownerAsksTransfer(asked, picked.dot.name)) {
+                  yield* refused(payload.tool);
+                  return toolLines.notTransferring(picked.dot.name);
+                }
+                const activeBefore = yield* SubscriptionRef.get(activeDot);
                 // Active first: a target deleted since the pick is refused before the call ends.
                 const madeActive = yield* setActive({ dotId: picked.dot.id }).pipe(
                   Effect.as(true),
@@ -1172,8 +1291,11 @@ const make = Effect.gen(function* () {
                   handoverLength: picked.handover.length,
                 });
                 yield* endAfterLastLine(`Transferred to ${picked.dot.name}.`, {
-                  dotId: picked.dot.id,
-                  handover: picked.handover,
+                  to: {
+                    dotId: picked.dot.id,
+                    handover: { fromDotId: dot.id, text: picked.handover },
+                  },
+                  activeBefore,
                 });
                 return toolLines.transferring(picked.dot.name);
               }
@@ -1196,30 +1318,34 @@ const make = Effect.gen(function* () {
             contentItems: [{ type: "inputText" as const, text: parsed.error }],
           });
         }
-        // A failure is said back as text, so the call survives it.
-        return trackRelay(
-          emit,
-          payload.callId,
-          parsed.request,
-          sayWhileSlow(
-            say,
-            lines.stillWorking,
-            relay({
-              sessionId,
-              threadId: dotThreadId,
-              request: parsed.request,
-              requestKey: `${sessionId}:${payload.callId}`,
-            }).pipe(
-              Effect.catch((error) => Effect.succeed(error.message)),
-              Effect.ensuring(
-                Effect.sync(() => {
-                  ackDue = true;
-                }),
+        // A failure is said back as text, so the call survives it. The relay takes the owner's
+        // words too, so the thread's own hang-up checks the words it was asked with.
+        return Effect.andThen(
+          takeOwnerWords,
+          trackRelay(
+            emit,
+            payload.callId,
+            parsed.request,
+            sayWhileSlow(
+              say,
+              lines.stillWorking,
+              relay({
+                sessionId,
+                threadId: dotThreadId,
+                request: parsed.request,
+                requestKey: `${sessionId}:${payload.callId}`,
+              }).pipe(
+                Effect.catch((error) => Effect.succeed(error.message)),
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    ackDue = true;
+                  }),
+                ),
               ),
             ),
           ),
         ).pipe(
-          Effect.map((text) => ({
+          Effect.map((text: string) => ({
             success: true,
             contentItems: [{ type: "inputText" as const, text }],
           })),
@@ -1241,7 +1367,7 @@ const make = Effect.gen(function* () {
         delegationAckFiller: false,
         transport: { type: "webrtc", sdp: input.sdp },
         realtimeStartInstructions: voiceInstructions(czech),
-        initialItems: [{ role: "developer", text: VOICE_GOODBYE }, ...languageItems(languages)],
+        initialItems: [{ role: "developer", text: VOICE_HAND_ON }, ...languageItems(languages)],
         // Without one, Codex speaks in its default voice.
         ...(voice === undefined ? {} : { voice }),
       });
@@ -1268,15 +1394,13 @@ const make = Effect.gen(function* () {
           }),
         );
       // The voice drops a line in the first seconds of a call, so no report goes before then. A
-      // transferred call's handover goes first, before any report.
+      // transferred call's handover goes first, at once, before any report.
       const reportable = yield* Deferred.make<void>();
-      const { handover } = input;
       yield* Deferred.await(answer).pipe(
-        Effect.andThen(Effect.sleep(PICK_UP_REPORT_DELAY)),
         Effect.andThen(
-          handover === undefined
-            ? Effect.void
-            : tellVoice(handoverLine(handover), handover).pipe(
+          handover === null
+            ? Effect.sleep(PICK_UP_REPORT_DELAY)
+            : tellVoice(handoverLine(handover.from, handover.text), handover.text).pipe(
                 Effect.tap((spoken) =>
                   spoken
                     ? Effect.void
@@ -1480,9 +1604,9 @@ const make = Effect.gen(function* () {
       .find((id) => id !== undefined);
     const call = sessionId === undefined ? undefined : calls.get(sessionId);
     if (call === undefined) return "no-call" as const;
-    const claimed = yield* call.hangUp;
-    yield* Effect.logInfo("Dot thread tool: hang_up", { sessionId: call.sessionId, claimed });
-    return claimed ? ("hanging-up" as const) : ("already-ending" as const);
+    const status = yield* call.hangUp;
+    yield* Effect.logInfo("Dot thread tool: hang_up", { sessionId: call.sessionId, status });
+    return status;
   });
 
   const threadIds = liveDots.pipe(

@@ -1,6 +1,12 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { DotCallSessionId, DotId, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type {
+  DotCallSessionId,
+  DotHandover,
+  DotId,
+  EnvironmentId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { type Atom, AtomRegistry } from "effect/reactivity";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -271,7 +277,7 @@ async function startDotCall(
   environmentId: EnvironmentId,
   wantedDotId: DotId | null,
   openThread?: (threadId: ThreadId) => void,
-  handover?: string,
+  handover?: DotHandover,
 ): Promise<void> {
   // A call that connects or runs ends first, so no peer connection, microphone or server session
   // outlives it; the server's newer start closes the older one too.

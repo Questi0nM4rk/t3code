@@ -134,5 +134,25 @@
       },
       "emittedAtMs": 1796273257460
     }
+  },
+  "owner": {
+    "goodbye": {
+      "method": "thread/realtime/transcript/done",
+      "params": {
+        "threadId": "01a2398b-ce8c-7780-83ea-e5028af2efcc",
+        "role": "user",
+        "text": " That's all. Bye"
+      },
+      "emittedAtMs": 1796508419847
+    },
+    "transfer": {
+      "method": "thread/realtime/transcript/done",
+      "params": {
+        "threadId": "01a2398b-ce8c-7780-83ea-e5028af2efcc",
+        "role": "user",
+        "text": "Transfer me to Jeff. I want to build status"
+      },
+      "emittedAtMs": 1796509201245
+    }
   }
 }

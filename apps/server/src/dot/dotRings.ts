@@ -8,10 +8,10 @@ export function pickUpRequest(rings: ReadonlyArray<DotRing>, inCall: boolean): s
   const lines = rings.map((ring) => `- "${ring.title}" (thread ${ring.threadId}): ${ring.message}`);
   return [
     inCall
-      ? "The owner is in a voice call with you, and these threads called him:"
+      ? "The owner is in a voice call with you, and these threads called them:"
       : "The owner picked up because these threads called:",
     ...lines,
-    "Read what you need from them and give him a short spoken report: which thread, and what it wants from him.",
+    "Read what you need from them and give the owner a short spoken report: which thread, and what it wants from them.",
   ].join("\n");
 }
 

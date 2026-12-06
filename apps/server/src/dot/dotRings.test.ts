@@ -144,7 +144,7 @@ describe("pickUpRequest", () => {
         "The owner picked up because these threads called:",
         '- "Build" (thread thread-build): Tests pass; merge?',
         '- "Docs" (thread thread-docs): Need a name.',
-        "Read what you need from them and give him a short spoken report: which thread, and what it wants from him.",
+        "Read what you need from them and give the owner a short spoken report: which thread, and what it wants from them.",
       ].join("\n"),
     );
   });

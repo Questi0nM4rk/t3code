@@ -68,10 +68,10 @@ import codexModels from "./fixtures/codex-models.json" with { type: "json" };
 import codexCall from "./fixtures/codex-call.json" with { type: "json" };
 import codexInitialize from "./fixtures/codex-initialize.json" with { type: "json" };
 import codexVoices from "./fixtures/codex-realtime-voices.json" with { type: "json" };
-// Recorded from `codex app-server` 0.173.0 under the dev server in a real voice run (each call's
-// realtime thread id made the one of codex-call.json, paths made neutral): the helper's tool calls,
-// a transfer followed by the helper's turn end and the voice's next line, appendText's answer, and
-// the voice's lines after a handover and after a ring report.
+// Recorded from `codex app-server` 0.173.0 and 0.174.0 in real voice runs (thread id made the one
+// of codex-call.json, paths neutral): the helper's tool calls, a transfer's turn end and next voice
+// line, appendText's answer, the voice's lines after a handover and a ring report, and the owner's
+// transcribed words before a hang-up and before a transfer.
 import codexVoiceTools from "./fixtures/codex-voice-tools.json" with { type: "json" };
 
 const layerPlatformTest = Layer.merge(
@@ -650,6 +650,8 @@ it.effect("lists the Dots for agents: the first personality line, and inCall dur
 );
 
 const recordedTools = codexVoiceTools.toolCalls;
+// The owner's own transcribed words, as Codex sent them: hang-up and transfer run only on these.
+const ownerSaid = codexVoiceTools.owner;
 
 /** Moves the test clock a second at a time until the fiber is done, at most a minute. */
 const adjustUntilDone = <A, E>(fiber: Fiber.Fiber<A, E>) =>
@@ -674,6 +676,7 @@ it.effect("the voice's hang_up answers goodbye and ends the call after its last 
       .callEvents({ sessionId: started.sessionId })
       .pipe(Stream.runCollect, Effect.forkChild);
 
+    yield* codex.notify(ownerSaid.goodbye);
     assert.strictEqual(yield* codex.callTool(recordedTools.hang_up), "Bye.");
     // The voice still says the goodbye.
     assert.isTrue(yield* inCall);
@@ -699,6 +702,7 @@ it.effect("ends a transferred call once the helper's turn ended and the voice sa
     const activeDot = Stream.runHead(dot.active).pipe(Effect.map(Option.getOrThrow));
     assert.strictEqual(yield* activeDot, first!.id);
 
+    yield* codex.notify(ownerSaid.transfer);
     assert.strictEqual(yield* codex.callTool(toolCall), "Transferring you to Jeff.");
     // The transfer makes Jeff the Active Dot at once.
     assert.strictEqual(yield* activeDot, jeff.id);
@@ -712,7 +716,10 @@ it.effect("ends a transferred call once the helper's turn ended and the voice sa
     assert.deepStrictEqual((yield* Fiber.join(events)).at(-1), {
       type: "closed",
       reason: "Transferred to Jeff.",
-      transfer: { dotId: jeff.id, handover: toolCall.params.arguments.handover },
+      transfer: {
+        dotId: jeff.id,
+        handover: { fromDotId: first!.id, text: toolCall.params.arguments.handover },
+      },
     });
   }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
 );
@@ -728,15 +735,26 @@ it.effect("the first end of a call wins whole: a later end keeps its reason and 
       .callEvents({ sessionId: started.sessionId })
       .pipe(Stream.runCollect, Effect.forkChild);
 
+    yield* codex.notify(ownerSaid.transfer);
     yield* codex.callTool(recordedTools.transfer);
-    yield* codex.callTool(recordedTools.hang_up);
+    // The owner asked for a transfer, not a goodbye: the helper's hang-up does not run.
+    assert.strictEqual(
+      yield* codex.callTool(recordedTools.hang_up),
+      "Not hanging up: you did not say goodbye.",
+    );
     // The owner's client stops the call before the voice's last line.
     yield* dot.stopCall({ sessionId: started.sessionId });
 
     assert.deepStrictEqual((yield* Fiber.join(events)).at(-1), {
       type: "closed",
       reason: "Transferred to Jeff.",
-      transfer: { dotId: jeff.id, handover: recordedTools.transfer.params.arguments.handover },
+      transfer: {
+        dotId: jeff.id,
+        handover: {
+          fromDotId: first!.id,
+          text: recordedTools.transfer.params.arguments.handover,
+        },
+      },
     });
   }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
 );
@@ -760,21 +778,23 @@ it.effect("the voice lists the Dots and refuses a transfer to an unknown Dot or 
       "The Dots: Dot (this one); Jeff: You are Jeff.",
     );
     assert.strictEqual(
-      yield* transferTo("Geoff"),
-      "There is no Dot named Geoff. The Dots are: Dot, Jeff.",
+      yield* transferTo("Anna"),
+      "There is no Dot named Anna. The Dots are: Dot, Jeff.",
     );
     assert.strictEqual(yield* transferTo("dot"), "This is Dot already.");
     // Refused transfers leave the call as it is.
     yield* TestClock.adjust("15 seconds");
     assert.isTrue((yield* dot.listForAgent).find((entry) => entry.id === first!.id)!.inCall);
 
-    assert.strictEqual(yield* transferTo(" JEFF "), "Transferring you to Jeff.");
+    // Speech-to-text spelled the name otherwise: the one Dot that sounds alike takes the call.
+    yield* codex.notify(ownerSaid.transfer);
+    assert.strictEqual(yield* transferTo("Geoff"), "Transferring you to Jeff.");
     yield* TestClock.adjust("15 seconds");
 
     assert.deepStrictEqual((yield* Fiber.join(events)).at(-1), {
       type: "closed",
       reason: "Transferred to Jeff.",
-      transfer: { dotId: jeff.id, handover },
+      transfer: { dotId: jeff.id, handover: { fromDotId: first!.id, text: handover } },
     });
   }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
 );
@@ -790,6 +810,7 @@ it.effect("caps the handover the voice gives a transfer", () =>
       .callEvents({ sessionId: started.sessionId })
       .pipe(Stream.runCollect, Effect.forkChild);
 
+    yield* codex.notify(ownerSaid.transfer);
     yield* codex.callTool(recordedTools.transfer, {
       dot: "Jeff",
       handover: `  ${"a".repeat(400)}`,
@@ -798,7 +819,7 @@ it.effect("caps the handover the voice gives a transfer", () =>
 
     const closed = (yield* Fiber.join(events)).at(-1);
     assert.strictEqual(
-      closed?.type === "closed" ? closed.transfer?.handover : undefined,
+      closed?.type === "closed" ? closed.transfer?.handover.text : undefined,
       "a".repeat(DOT_HANDOVER_MAX_LENGTH),
     );
   }).pipe(Effect.scoped, Effect.provide(layerOrchestration)),
@@ -879,6 +900,7 @@ it.effect(
       const { handover, report } = codexVoiceTools;
       const dot = yield* buildDotServiceAnswering(codex.spawner, report.text);
       const jeff = yield* dot.create(jeffSettings);
+      const [firstDot] = yield* firstList(dot);
       yield* dot.ring({
         dotId: jeff.id,
         threadId: ThreadId.make("thread-build"),
@@ -888,14 +910,14 @@ it.effect(
       const started = yield* dot.startCall({
         dotId: jeff.id,
         sdp: "offer-sdp",
-        handover: handover.handover,
+        handover: { fromDotId: firstDot!.id, text: handover.handover },
       });
       const [first] = yield* adjustUntilDone(
         yield* codex.awaitRequests("thread/realtime/appendText", 1).pipe(Effect.forkChild),
       );
       assert.deepStrictEqual(first, {
         threadId: codexCall.threadStart.thread.id,
-        text: handoverLine(handover.handover),
+        text: handoverLine("Dot", handover.handover),
         role: "developer",
       });
       // The voice greets with the handover; only then does the report go.

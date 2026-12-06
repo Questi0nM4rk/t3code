@@ -18,10 +18,11 @@ export interface DotCall {
   /** The Dot called. */
   readonly dotId: DotId;
   /**
-   * Ends the call as the voice's `hang_up` does. The first end of a call wins: false when an
-   * end was already claimed.
+   * Ends the call as the voice's `hang_up` does, only when the owner's last spoken words end it
+   * (`not-asked` otherwise). The first end of a call wins: `already-ending` when an end was
+   * already claimed.
    */
-  readonly hangUp: Effect.Effect<boolean>;
+  readonly hangUp: Effect.Effect<"hanging-up" | "already-ending" | "not-asked">;
   /** Owns the Codex app-server and everything the call started; closing it ends the call. */
   readonly scope: Scope.Closeable;
   readonly events: Queue.Queue<DotCallEvent, Cause.Done>;

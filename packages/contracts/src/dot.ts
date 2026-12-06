@@ -153,7 +153,13 @@ export type DotCallSessionId = typeof DotCallSessionId.Type;
 /** The longest handover a transfer carries: one or two spoken sentences. */
 export const DOT_HANDOVER_MAX_LENGTH = 300;
 /** What the owner wants from the Dot a call is transferred to, trimmed and capped. */
-export const DotHandover = TrimmedNonEmptyString.check(Schema.isMaxLength(DOT_HANDOVER_MAX_LENGTH));
+export const DotHandoverText = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(DOT_HANDOVER_MAX_LENGTH),
+);
+
+/** What a transfer hands the next Dot: the Dot the owner came from, and what they want. */
+export const DotHandover = Schema.Struct({ fromDotId: DotId, text: DotHandoverText });
+export type DotHandover = typeof DotHandover.Type;
 
 export const DotCallTransfer = Schema.Struct({ dotId: DotId, handover: DotHandover });
 export type DotCallTransfer = typeof DotCallTransfer.Type;
