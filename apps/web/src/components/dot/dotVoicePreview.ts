@@ -26,14 +26,38 @@ function noiseTrack(context: AudioContext): MediaStream {
   return out.stream;
 }
 
+/** The voice finished a turn of its own: an event of the realtime data channel; anything else is not. */
+function isVoiceTurnDone(data: unknown): boolean {
+  if (typeof data !== "string") return false;
+  let event: unknown;
+  try {
+    event = JSON.parse(data);
+  } catch {
+    return false;
+  }
+  return (
+    typeof event === "object" &&
+    event !== null &&
+    "type" in event &&
+    event.type === "turn.done" &&
+    "turn" in event &&
+    typeof event.turn === "object" &&
+    event.turn !== null &&
+    "role" in event.turn &&
+    event.turn.role === "assistant"
+  );
+}
+
 /**
  * Plays one sentence in a voice: a realtime connection with no microphone, closed once the voice
- * has said its one line. Resolves when the connection is gone; throws what failed.
+ * has said its one line, or at once when `signal` aborts. Resolves when the connection is gone;
+ * throws what failed.
  */
 export async function playDotVoicePreview(
   environmentId: EnvironmentId,
   dotId: DotId | null,
   voice: string | null,
+  signal: AbortSignal,
 ): Promise<void> {
   const pc = new RTCPeerConnection();
   const audio = new Audio();
@@ -55,31 +79,32 @@ export async function playDotVoicePreview(
       { reportFailure: false },
     );
     if (started._tag === "Failure") throw squashAtomCommandFailure(started);
-    const ended = new Promise<void>((resolve) => {
+    if (signal.aborted) return;
+    await pc.setRemoteDescription({ type: "answer", sdp: started.value.sdp });
+    await new Promise<void>((resolve) => {
       const timer = setTimeout(done, PREVIEW_MAX_MS);
+      let tail: ReturnType<typeof setTimeout> | undefined;
       function done() {
         clearTimeout(timer);
+        clearTimeout(tail);
         pc.removeEventListener("connectionstatechange", onChange);
         events.removeEventListener("message", onEvent);
+        signal.removeEventListener("abort", done);
         resolve();
       }
       function onChange() {
         if (["disconnected", "failed", "closed"].includes(pc.connectionState)) done();
       }
       function onEvent(message: MessageEvent) {
-        const event = JSON.parse(String(message.data)) as {
-          type?: string;
-          turn?: { role?: string };
-        };
-        if (event.type === "turn.done" && event.turn?.role === "assistant") {
-          setTimeout(done, PREVIEW_AUDIO_TAIL_MS);
+        if (tail === undefined && isVoiceTurnDone(message.data)) {
+          tail = setTimeout(done, PREVIEW_AUDIO_TAIL_MS);
         }
       }
       pc.addEventListener("connectionstatechange", onChange);
       events.addEventListener("message", onEvent);
+      signal.addEventListener("abort", done);
+      if (signal.aborted) done();
     });
-    await pc.setRemoteDescription({ type: "answer", sdp: started.value.sdp });
-    await ended;
   } finally {
     pc.close();
     audio.srcObject = null;

@@ -20,13 +20,13 @@ describe("agentsFileToWrite", () => {
   it("says who the Dot is under the shared instructions, and rewrites when it changes", () => {
     const jeff = agentsFileToWrite(null, "Jeff", "Dry humour.\n");
     expect(jeff).toBe(
-      `${DOT_AGENTS_MD}\n# Who you are\n\nYou are Jeff, and the user says you are: Dry humour.\n`,
+      `${DOT_AGENTS_MD}\n# Who you are\n\nYou are Jeff. The user says you are:\n\nDry humour.\n`,
     );
     expect(agentsFileToWrite(jeff, "Jeff", "Dry humour.")).toBeNull();
     expect(agentsFileToWrite(jeff, "Jeff", "")).toBe(
       `${DOT_AGENTS_MD}\n# Who you are\n\nYou are Jeff.\n`,
     );
-    expect(agentsFileToWrite(jeff, "Jeffrey", "Dry humour.")).toContain("You are Jeffrey,");
+    expect(agentsFileToWrite(jeff, "Jeffrey", "Dry humour.")).toContain("You are Jeffrey.");
   });
 
   it("keeps the owner's edits once the marker line is gone", () => {

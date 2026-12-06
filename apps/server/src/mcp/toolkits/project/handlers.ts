@@ -471,18 +471,13 @@ const makeHandlers = (
   t3_project_list: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
       const projects = yield* access;
+      // A Dot's project is reached through t3_dot_list and t3_dot_call, never listed.
+      const exclude = yield* hiddenDotProjects;
       // Identities are resolved: linked environments find this side's project by repository.
       const page = yield* projects
-        .listPage({ cursor: input.cursor ?? 0, limit: input.limit ?? 20 })
+        .listPage({ cursor: input.cursor ?? 0, limit: input.limit ?? 20, exclude })
         .pipe(Effect.mapError(unavailable));
-      // A Dot's project is reached through t3_dot_list and t3_dot_call, never listed.
-      const hidden = yield* hiddenDotProjects;
-      return {
-        ...page,
-        projects: page.projects
-          .filter((project) => !hidden.has(project.id))
-          .map(yield* withSavedDefaultModel),
-      };
+      return { ...page, projects: page.projects.map(yield* withSavedDefaultModel) };
     }),
   ),
   t3_project_read: McpToolAccess.reads((input) =>

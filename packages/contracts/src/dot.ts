@@ -39,27 +39,47 @@ export type DotVoiceSettings = typeof DotVoiceSettings.Type;
 export const DOT_PERSONALITY_MAX_LENGTH = 4000;
 /** A longer name breaks the Dot's tile. */
 export const DOT_NAME_MAX_LENGTH = 32;
-export const DOT_LANGUAGE_MAX_LENGTH = 32;
+export const DOT_LANGUAGE_MAX_LENGTH = 40;
+export const DOT_LANGUAGES_MAX = 10;
 
-/** Trimmed, 1 to 32 characters; unique among the Dots ignoring case, which the server checks. */
-export const DotName = TrimmedNonEmptyString.check(Schema.isMaxLength(DOT_NAME_MAX_LENGTH));
+/** One line of text: a newline or another control character cannot pose as structure. */
+const NoControlCharacters = Schema.isPattern(/^\P{Cc}*$/u);
 
-export const DotSettings = Schema.Struct({
-  name: DotName,
+/** Trimmed, 1 to 32 characters, one line; unique among the Dots ignoring case, which the server checks. */
+export const DotName = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(DOT_NAME_MAX_LENGTH),
+  NoControlCharacters,
+);
+
+const dotSettingFields = {
   look: DotLook,
   /** Who the Dot is, in the owner's words, in its AGENTS.md; empty says only its name. */
   personality: Schema.String.check(Schema.isMaxLength(DOT_PERSONALITY_MAX_LENGTH)),
   voice: DotVoiceSettings,
+};
+
+/** The settings a create or an update sends; the server also drops repeated languages. */
+export const DotSettings = Schema.Struct({
+  name: DotName,
+  ...dotSettingFields,
   /** The languages the owner speaks with this Dot, the first one first; absent is none. */
   languages: Schema.optionalKey(
-    Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(DOT_LANGUAGE_MAX_LENGTH))),
+    Schema.Array(
+      TrimmedNonEmptyString.check(Schema.isMaxLength(DOT_LANGUAGE_MAX_LENGTH), NoControlCharacters),
+    ).check(Schema.isMaxLength(DOT_LANGUAGES_MAX)),
   ),
 });
 export type DotSettings = typeof DotSettings.Type;
 
-/** One Dot: its settings, its hidden folder, and the hidden project and one thread it talks in. */
+/**
+ * One Dot: its settings, its hidden folder, and the hidden project and one thread it talks in.
+ * Stored names and languages decode as written before the input limits, so an older dots.json
+ * still reads.
+ */
 export const Dot = Schema.Struct({
-  ...DotSettings.fields,
+  name: TrimmedNonEmptyString,
+  ...dotSettingFields,
+  languages: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
   id: DotId,
   workspaceRoot: TrimmedNonEmptyString,
   /** Null until the Dot is first used and its project and thread exist. */
@@ -102,12 +122,15 @@ export const DotVoiceOptions = Schema.Struct({
 });
 export type DotVoiceOptions = typeof DotVoiceOptions.Type;
 
+/** A browser's audio offer is a few kilobytes; far more is no offer. */
+const DOT_PREVIEW_SDP_MAX_LENGTH = 64 * 1024;
+
 /** A short realtime session that says one sentence in a voice; null is Codex's default voice. */
 export const DotVoicePreviewInput = Schema.Struct({
   dotId: Schema.NullOr(DotId),
   voice: Schema.NullOr(TrimmedNonEmptyString),
   /** The browser's complete SDP offer; it ends in CRLF and is never trimmed. */
-  sdp: Schema.String,
+  sdp: Schema.String.check(Schema.isMaxLength(DOT_PREVIEW_SDP_MAX_LENGTH)),
 });
 export type DotVoicePreviewInput = typeof DotVoicePreviewInput.Type;
 

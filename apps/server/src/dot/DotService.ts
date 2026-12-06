@@ -225,6 +225,19 @@ function dotSelection(base: DotBase, voice: DotVoiceSettings): ModelSelection {
     : withOption(next, "serviceTier", voice.serviceTier);
 }
 
+/** The settings with each language once, ignoring case, the first spelling kept; none is absent. */
+function withLanguages(settings: DotSettings): DotSettings {
+  const { languages, ...rest } = settings;
+  const seen = new Set<string>();
+  const unique = (languages ?? []).filter((language) => {
+    const key = language.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return unique.length === 0 ? rest : { ...rest, languages: unique };
+}
+
 /** Another Dot already has this name, ignoring case, so "transfer me to Jeff" finds one Dot. */
 function nameTaken(list: ReadonlyArray<Dot>, name: string, self: DotId | null): boolean {
   const key = name.toLowerCase();
@@ -317,7 +330,7 @@ const make = Effect.gen(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const calls = yield* makeDotCalls;
   yield* Effect.addFinalizer(() => calls.stopAll);
-  // Each voice preview's own Codex session; a preview closes its own, these close at shutdown.
+  // The voice preview's own Codex session, at most one; it closes itself, or at shutdown.
   const previews = new Set<Scope.Closeable>();
   yield* Effect.addFinalizer(() =>
     Effect.forEach([...previews], (scope) => Scope.close(scope, Exit.void), { discard: true }),
@@ -668,7 +681,7 @@ const make = Effect.gen(function* () {
           save([
             ...list,
             {
-              ...input,
+              ...withLanguages(input),
               id,
               workspaceRoot: `${workspaceRoot}-${id}`,
               projectId: null,
@@ -691,13 +704,21 @@ const make = Effect.gen(function* () {
     const stored = yield* findDot(input.dotId);
     const changed = changedVoiceSettings(stored.voice, input.voice);
     if (changed.size > 0) yield* checkVoice(yield* dotBase(stored), input.voice, changed);
-    const { dotId, ...settings } = input;
+    const { dotId, ...sent } = input;
+    const settings = withLanguages(sent);
     yield* withStore((list) =>
       Effect.gen(function* () {
         const found = yield* find(list, dotId);
-        yield* checkName(list, settings.name, dotId);
+        // Two stored Dots that already share a name stay editable while neither is renamed.
+        if (found.name !== settings.name) yield* checkName(list, settings.name, dotId);
+        // The settings replace the stored ones: a setting the owner cleared is gone.
+        const { id, workspaceRoot, projectId, threadId } = found;
         yield* save(
-          list.map((candidate) => (candidate.id === dotId ? { ...found, ...settings } : candidate)),
+          list.map((candidate) =>
+            candidate.id === dotId
+              ? { ...settings, id, workspaceRoot, projectId, threadId }
+              : candidate,
+          ),
         );
       }),
     );
@@ -988,15 +1009,32 @@ const make = Effect.gen(function* () {
       );
       return true;
     });
-    yield* calls.begin({
-      sessionId,
-      dotId: dot.id,
-      // The Dot's own thread hangs up through `t3_dot_hang_up`, the same end as the voice's.
-      hangUp: endAfterLastLine("Hung up by the Dot."),
-      scope,
-      events,
-    });
-    yield* Effect.logInfo("Dot call started", { sessionId, voice: dot.voice.voice ?? null });
+    // Under the Dot's lock, where `remove` stops the Dot's call: a delete during setup either
+    // finds this call to stop, or leaves no Dot and the call never starts.
+    yield* dotLocks
+      .withLock(
+        dot.id,
+        findDot(dot.id).pipe(
+          Effect.mapError(setupFailed),
+          Effect.andThen(
+            calls.begin({
+              sessionId,
+              dotId: dot.id,
+              // The Dot's own thread hangs up through `t3_dot_hang_up`, the same end as the voice's.
+              hangUp: endAfterLastLine("Hung up by the Dot."),
+              scope,
+              events,
+            }),
+          ),
+        ),
+      )
+      .pipe(Effect.onError(() => Scope.close(scope, Exit.void)));
+    // A voice hidden since it was picked is the default, as it no longer connects.
+    const voice =
+      dot.voice.voice === undefined || BROKEN_VOICES.has(dot.voice.voice)
+        ? undefined
+        : dot.voice.voice;
+    yield* Effect.logInfo("Dot call started", { sessionId, voice: voice ?? null });
 
     const setup = Effect.gen(function* () {
       const { client } = yield* withCodexAppServerClient({ ...launch, cwd: dotRoot }).pipe(
@@ -1205,7 +1243,7 @@ const make = Effect.gen(function* () {
         realtimeStartInstructions: voiceInstructions(czech),
         initialItems: [{ role: "developer", text: VOICE_GOODBYE }, ...languageItems(languages)],
         // Without one, Codex speaks in its default voice.
-        ...(dot.voice.voice === undefined ? {} : { voice: dot.voice.voice }),
+        ...(voice === undefined ? {} : { voice }),
       });
 
       // Hands the voice a developer line and waits for it to say something that carries the
@@ -1331,6 +1369,11 @@ const make = Effect.gen(function* () {
       return yield* new DotError({ reason: "unknown-voice", value: input.voice });
     }
     const { launch } = yield* enabledCodex(base.instanceId);
+    // One preview at a time on this server: a new one ends the one before.
+    yield* Effect.forEach([...previews], (previous) => Scope.close(previous, Exit.void), {
+      discard: true,
+    });
+    previews.clear();
     const scope = yield* Scope.make();
     previews.add(scope);
     const close = Effect.suspend(() => {
@@ -1347,6 +1390,8 @@ const make = Effect.gen(function* () {
         Deferred.fail(answer, new DotError({ reason: "call-ended" })),
       );
       const said = yield* Deferred.make<string>();
+      // A preview ended by the next one stops waiting for its line.
+      yield* Scope.addFinalizer(scope, Deferred.interrupt(said));
       yield* client.handleServerNotification("thread/realtime/sdp", (payload) =>
         Deferred.succeed(answer, payload.sdp).pipe(Effect.asVoid),
       );

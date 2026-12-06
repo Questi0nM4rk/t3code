@@ -3,6 +3,7 @@ import { selectableProviderOptionChoices } from "@t3tools/client-runtime/model-t
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   DOT_LANGUAGE_MAX_LENGTH,
+  DOT_LANGUAGES_MAX,
   DOT_NAME_MAX_LENGTH,
   DOT_PERSONALITY_MAX_LENGTH,
   type Dot,
@@ -20,7 +21,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import { T, useGT } from "gt-react";
 import { PlayIcon, XIcon } from "lucide-react";
-import { type ReactNode, useEffect, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { OrbEditor } from "../../dot-orb";
 import { getProviderModelCapabilities } from "../../providerModels";
@@ -163,10 +164,22 @@ function VoiceSettings(props: {
     value === null ? defaultLabel : gt("Default ({value})", { value });
   const pick = (value: string) => (value === DEFAULT_ITEM ? undefined : value);
 
+  // Closing the editor stops the voice: its audio and its connection.
+  const previewStop = useRef<AbortController | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cleanup only: unmounting the editor aborts a playing preview, which holds a peer connection and audio
+  useEffect(() => () => previewStop.current?.abort(), []);
+
   const preview = () => {
     setPreviewing(true);
     props.onPreviewError(null);
-    void playDotVoicePreview(props.environmentId, props.dotId, draft.voice ?? null).then(
+    const stop = new AbortController();
+    previewStop.current = stop;
+    void playDotVoicePreview(
+      props.environmentId,
+      props.dotId,
+      draft.voice ?? null,
+      stop.signal,
+    ).then(
       () => setPreviewing(false),
       (error: unknown) => {
         setPreviewing(false);
@@ -293,6 +306,7 @@ function LanguageChips(props: {
         id={id}
         value={typed}
         maxLength={DOT_LANGUAGE_MAX_LENGTH}
+        disabled={props.languages.length >= DOT_LANGUAGES_MAX}
         placeholder={gt("Type a language, then Enter")}
         data-testid="dot-editor-language-input"
         onChange={(event) => setTyped(event.currentTarget.value)}
