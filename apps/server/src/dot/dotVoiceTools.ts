@@ -25,7 +25,7 @@ export const DOT_TRANSFER_TOOL = {
   type: "function",
   name: "transfer",
   description:
-    'Transfer the call to another Dot when the owner asks ("transfer me to Jeff"): this call ends and that Dot speaks to him at once, knowing what he wants.',
+    'Transfer the call to another Dot when the owner asks ("transfer me to Jeff"): this call ends and that Dot speaks to them at once, knowing what they want.',
   inputSchema: {
     type: "object",
     properties: {
@@ -66,6 +66,8 @@ export function voiceToolLines(czech: boolean) {
           `Dot jménem ${said} neexistuje. Doty jsou: ${names}.`,
         sameDot: (name: string) => `Tohle už je ${name}.`,
         badTransfer: "transfer potřebuje jméno Dota a co od něj chce.",
+        notEnding: "Nezavěšuju, rozloučení nezaznělo.",
+        notTransferring: (name: string) => `Nepřepojuju, o přepojení na ${name} nikdo nežádal.`,
         dots: "Doty",
         thisDot: "tenhle",
         nobodyCalled: "Nikdo nevolal.",
@@ -79,6 +81,8 @@ export function voiceToolLines(czech: boolean) {
           `There is no Dot named ${said}. The Dots are: ${names}.`,
         sameDot: (name: string) => `This is ${name} already.`,
         badTransfer: "transfer needs the Dot's name and what the owner wants.",
+        notEnding: "Not hanging up: you did not say goodbye.",
+        notTransferring: (name: string) => `Not transferring: you did not ask for ${name}.`,
         dots: "The Dots",
         thisDot: "this one",
         nobodyCalled: "No thread called.",
@@ -102,9 +106,59 @@ export function listDotsText(
   return `${lines.dots}: ${entries.join("; ")}`;
 }
 
+/** A name as speech-to-text may spell it: lower case, no accents, letters and digits only. */
+const plainName = (name: string) =>
+  name
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]/gu, "");
+
+function editDistance(a: string, b: string): number {
+  let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) {
+      row[j] = Math.min(
+        previous[j]! + 1,
+        row[j - 1]! + 1,
+        previous[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+    }
+    previous = row;
+  }
+  return previous[b.length]!;
+}
+
+const SOUND_GROUPS = ["bfpv", "cgjkqsxz", "dt", "l", "mn", "r"];
+
+/** Soundex's letter groups over the whole name, the first letter too: Jeff and Geoff agree. */
+function soundKey(name: string): string {
+  let key = "";
+  let last = "";
+  for (const letter of name) {
+    const group = SOUND_GROUPS.findIndex((letters) => letters.includes(letter));
+    const code = group === -1 ? "" : String(group + 1);
+    // A vowel parts two equal codes; h and w do not.
+    if (code === "" && letter !== "h" && letter !== "w") last = "";
+    if (code !== "" && code !== last) key += code;
+    if (code !== "") last = code;
+  }
+  return key;
+}
+
+/** Speech-to-text misspells names: within 2 letters, or sounding alike. */
+function soundsLikeName(said: string, name: string): boolean {
+  const heard = plainName(said);
+  const own = plainName(name);
+  if (heard === "" || own === "") return false;
+  return editDistance(heard, own) <= 2 || soundKey(heard) === soundKey(own);
+}
+
 /**
- * `transfer`: the Dot it goes to, matched by name without case or spacing, or the sentence the
- * voice says instead. This Dot and an unknown name are refused.
+ * `transfer`: the Dot it goes to, matched by name without case or spacing, else the one Dot whose
+ * name sounds like the spoken one; or the sentence the voice says instead. This Dot, an unknown
+ * name and a name several Dots sound like are refused.
  */
 export function pickTransfer(
   lines: VoiceToolLines,
@@ -123,7 +177,10 @@ export function pickTransfer(
       : "";
   if (said === "" || handover === "") return { ok: false, text: lines.badTransfer };
   const key = (name: string) => name.trim().toLowerCase();
-  const dot = dots.find((candidate) => key(candidate.name) === key(said));
+  const alike = dots.filter((candidate) => soundsLikeName(said, candidate.name));
+  const dot =
+    dots.find((candidate) => key(candidate.name) === key(said)) ??
+    (alike.length === 1 ? alike[0] : undefined);
   if (dot === undefined) {
     return { ok: false, text: lines.unknownDot(said, dots.map((other) => other.name).join(", ")) };
   }
@@ -147,6 +204,33 @@ export function whoCalledText(
 }
 
 /** The developer line that has the Dot a call was transferred to speak first. */
-export function handoverLine(handover: string): string {
-  return `T3: The owner was just transferred to you from another Dot. He wants: "${handover}". Greet him now in one sentence that says what he wants, and wait for him before you do anything.`;
+export function handoverLine(from: string, handover: string): string {
+  return `T3: The owner was just transferred to you from ${from}. They want: "${handover}". Greet them now in one sentence that says what they want, and wait for them before you do anything.`;
+}
+
+const plainWords = (text: string) =>
+  text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replaceAll("’", "'");
+
+// The owner's own ways to end a call, in English and Czech, without accents.
+const ENDS_CALL =
+  /\b(bye|goodbye|that'?s all|that is all|hang up|end the call|to je vse|to je vsechno|nashle|na shledanou|zaves|konec hovoru)\b/u;
+// The owner's own ways to ask for another Dot.
+const ASKS_TRANSFER =
+  /\b(transfer|connect|put me through|switch|prepoj\w*|spoj\w*|predej\w*|chci mluvit)\b/u;
+
+/** Whether the owner's last spoken words end the call; only then does the helper's hang-up run. */
+export function ownerEndsCall(words: string): boolean {
+  return ENDS_CALL.test(plainWords(words));
+}
+
+/**
+ * Whether the owner's last spoken words ask for a transfer to that Dot: a transfer word, or the
+ * Dot's name as speech-to-text may spell it.
+ */
+export function ownerAsksTransfer(words: string, name: string): boolean {
+  const plain = plainWords(words);
+  return (
+    ASKS_TRANSFER.test(plain) ||
+    plain.split(/[^\p{L}\p{N}]+/u).some((word) => word.length >= 3 && soundsLikeName(word, name))
+  );
 }
