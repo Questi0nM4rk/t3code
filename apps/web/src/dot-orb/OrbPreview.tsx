@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 
 import { Button } from "~/components/ui/button";
 import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
+import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { DotOrb } from "./DotOrb";
 import { OrbHandles } from "./OrbHandles";
 import { isVoicedState, simulatedVoiceLevel, type OrbState } from "./orbGeometry";
@@ -17,6 +18,8 @@ const ORB_STATES: readonly OrbState[] = [
   "muted",
 ];
 const SMALL_SIZES = [32, 48] as const;
+const LARGE_SIZE = 160;
+const NARROW_LARGE_SIZE = 96;
 
 // Own component so the frame-rate level state re-renders only the orbs, never the editor's sliders.
 function SimulatedOrb({
@@ -59,6 +62,8 @@ export function OrbPreview({
   onChange: (look: OrbLook) => void;
 }) {
   const gt = useGT();
+  // Narrow, the preview sits above the fields and stays there, so its Dot is smaller.
+  const largeSize = useMediaQuery("max-md") ? NARROW_LARGE_SIZE : LARGE_SIZE;
   const [state, setState] = useState<OrbState>("idle");
   const [simulating, setSimulating] = useState(false);
   // The button stays pressed in the states without a voice, but no frame is asked for there.
@@ -73,14 +78,14 @@ export function OrbPreview({
   };
 
   return (
-    <div className="flex flex-col items-center gap-4">
-      <div className="flex w-full flex-col items-center gap-4 rounded-xl bg-muted/50 p-6">
-        <OrbHandles look={look} size={160} onChange={onChange}>
+    <div className="flex flex-col items-center gap-4 max-md:gap-2" data-testid="orb-preview">
+      <div className="flex w-full flex-col items-center gap-4 rounded-xl bg-muted/50 p-6 max-md:flex-row max-md:justify-center max-md:p-3">
+        <OrbHandles look={look} size={largeSize} onChange={onChange}>
           {(editing) => (
             <SimulatedOrb
               look={look}
               simulating={voiceRunning && !editing}
-              size={160}
+              size={largeSize}
               state={editing ? "idle" : state}
               still={editing}
             />
@@ -98,31 +103,35 @@ export function OrbPreview({
           ))}
         </div>
       </div>
-      <ToggleGroup
-        aria-label={gt("Preview state")}
-        className="flex-wrap justify-center"
-        value={[state]}
-        onValueChange={(next) => {
-          const picked = ORB_STATES.find((s) => s === next[0]);
-          if (picked) setState(picked);
-        }}
-      >
-        {ORB_STATES.map((s) => (
-          <Toggle key={s} value={s}>
-            {stateLabels[s]}
-          </Toggle>
-        ))}
-      </ToggleGroup>
-      <Button
-        aria-pressed={simulating}
-        variant="outline"
-        onClick={() => {
-          if (!simulating && !isVoicedState(state)) setState("speaking");
-          setSimulating(!simulating);
-        }}
-      >
-        {simulating ? gt("Stop voice") : gt("Simulate voice")}
-      </Button>
+      {/* Narrow, the controls share one row, so the preview that stays on top stays short. */}
+      <div className="flex flex-col items-center gap-4 max-md:w-full max-md:flex-row max-md:gap-2">
+        <ToggleGroup
+          aria-label={gt("Preview state")}
+          className="flex-wrap justify-center max-md:min-w-0 max-md:flex-1 max-md:flex-nowrap max-md:justify-start max-md:overflow-x-auto"
+          value={[state]}
+          onValueChange={(next) => {
+            const picked = ORB_STATES.find((s) => s === next[0]);
+            if (picked) setState(picked);
+          }}
+        >
+          {ORB_STATES.map((s) => (
+            <Toggle key={s} value={s}>
+              {stateLabels[s]}
+            </Toggle>
+          ))}
+        </ToggleGroup>
+        <Button
+          aria-pressed={simulating}
+          variant="outline"
+          className="shrink-0"
+          onClick={() => {
+            if (!simulating && !isVoicedState(state)) setState("speaking");
+            setSimulating(!simulating);
+          }}
+        >
+          {simulating ? gt("Stop voice") : gt("Simulate voice")}
+        </Button>
+      </div>
     </div>
   );
 }

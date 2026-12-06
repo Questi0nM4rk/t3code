@@ -10,6 +10,8 @@ import {
 import {
   ControlledOpenContext,
   DialogAction,
+  InsideDialogContext,
+  renderCoveringBackdrop,
   renderRetainedPopup,
   useDialogActionInitialFocus,
 } from "~/components/ui/dialog";
@@ -30,6 +32,7 @@ function AlertDialogBackdrop({ className, ...props }: AlertDialogPrimitive.Backd
       forceRender
       className={cn(DIALOG_BACKDROP_CLASS, className)}
       data-slot="alert-dialog-backdrop"
+      render={renderCoveringBackdrop}
       {...props}
     />
   );
@@ -81,7 +84,7 @@ function AlertDialogPopup({
       <AlertDialogViewport
         className={cn(bottomStickOnMobile && "max-sm:grid-rows-[1fr_auto] max-sm:p-0 max-sm:pt-12")}
       >
-        {popup}
+        <InsideDialogContext value>{popup}</InsideDialogContext>
       </AlertDialogViewport>
     </AlertDialogPortal>
   );

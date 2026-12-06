@@ -1,16 +1,13 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { selectableProviderOptionChoices } from "@t3tools/client-runtime/model-traits";
+import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
-  getDescriptorStringValue,
-  selectableProviderOptionChoices,
-} from "@t3tools/client-runtime/model-traits";
-import {
-  runAtomCommand,
-  settlePromise,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
-import {
+  DOT_LANGUAGE_MAX_LENGTH,
+  DOT_LANGUAGES_MAX,
+  DOT_NAME_MAX_LENGTH,
   DOT_PERSONALITY_MAX_LENGTH,
   type Dot,
+  type DotDeleteInput,
   type DotVoiceOptions,
   type DotVoiceSettings,
   type EnvironmentId,
@@ -20,15 +17,26 @@ import {
 } from "@t3tools/contracts";
 import { getProviderOptionDescriptors } from "@t3tools/shared/model";
 import { orbLookProblems, type OrbLook } from "@t3tools/shared/orbLook";
+import { useAtomValue } from "@effect/atom-react";
+import { AsyncResult } from "effect/reactivity";
 import { T, useGT } from "gt-react";
-import { useEffect, useId, useState } from "react";
+import { PlayIcon, XIcon } from "lucide-react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { OrbEditor } from "../../dot-orb";
-import { ensureLocalApi } from "../../localApi";
 import { getProviderModelCapabilities } from "../../providerModels";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { dotCreate, dotDelete, dotUpdate, dotVoiceOptions } from "../../state/dot";
+import { dotCreate, dotDelete, dotList, dotUpdate, dotVoiceOptions } from "../../state/dot";
 import { useEnvironmentProviders } from "../../state/environments";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "../ui/alert-dialog";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -42,8 +50,12 @@ import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
+import { playDotVoicePreview } from "./dotVoicePreview";
 
 type SelectDescriptor = Extract<ProviderOptionDescriptor, { type: "select" }>;
+
+/** The item that clears a setting, so the Dot takes the default again. */
+const DEFAULT_ITEM = "\u0000default";
 
 /** What the window edits: a new Dot (`dot` null) with its first look, or an existing Dot. */
 export interface DotEditorTarget {
@@ -51,20 +63,7 @@ export interface DotEditorTarget {
   readonly look: OrbLook;
 }
 
-/** One of the model's own options by its id, as the model picker reads it. */
-function modelOption(
-  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
-  id: "reasoningEffort" | "serviceTier",
-): SelectDescriptor | null {
-  return (
-    descriptors.find(
-      (descriptor): descriptor is SelectDescriptor =>
-        descriptor.type === "select" && descriptor.id === id,
-    ) ?? null
-  );
-}
-
-/** The Codex instance's models, and the options of the selected one, as the model picker reads them. */
+/** The Codex instance's models, and the service tier of the selected one, as the model picker reads them. */
 function modelChoices(providers: ReadonlyArray<ServerProvider>, selection: ModelSelection) {
   const provider = providers.find((candidate) => candidate.instanceId === selection.instanceId);
   const models = (provider?.models ?? []).filter(
@@ -77,141 +76,256 @@ function modelChoices(providers: ReadonlyArray<ServerProvider>, selection: Model
           caps: getProviderModelCapabilities(models, selection.model, provider.driver),
           selections: selection.options,
         });
-  return {
-    models,
-    effort: modelOption(descriptors, "reasoningEffort"),
-    speed: modelOption(descriptors, "serviceTier"),
-  };
-}
-
-function setOption(selection: ModelSelection, id: string, value: string): ModelSelection {
-  const options = (selection.options ?? []).filter((option) => option.id !== id);
-  return { ...selection, options: [...options, { id, value }] };
+  const speed =
+    descriptors.find(
+      (descriptor): descriptor is SelectDescriptor =>
+        descriptor.type === "select" && descriptor.id === "serviceTier",
+    ) ?? null;
+  return { models, speed };
 }
 
 function SettingSelect(props: {
   readonly label: string;
-  readonly value: string | null;
-  /** Shown while nothing is picked. */
+  readonly value: string;
   readonly shown: string;
   readonly items: ReadonlyArray<{ readonly value: string; readonly label: string }>;
   readonly testId: string;
   readonly onChange: (value: string) => void;
+  /** Beside the dropdown, such as the voice's play button. */
+  readonly action?: ReactNode;
 }) {
   const id = useId();
   return (
     <div className="grid gap-2">
       <Label htmlFor={id}>{props.label}</Label>
-      <Select
-        value={props.value}
-        disabled={props.items.length === 0}
-        onValueChange={(value) => {
-          if (typeof value === "string") props.onChange(value);
-        }}
-      >
-        <SelectTrigger id={id} aria-label={props.label} data-testid={props.testId}>
-          <SelectValue>{props.shown}</SelectValue>
-        </SelectTrigger>
-        <SelectPopup alignItemWithTrigger={false}>
-          {props.items.map((item) => (
-            <SelectItem key={item.value} value={item.value}>
-              {item.label}
-            </SelectItem>
-          ))}
-        </SelectPopup>
-      </Select>
+      <div className="flex gap-2">
+        <Select
+          value={props.value}
+          onValueChange={(value) => {
+            if (typeof value === "string") props.onChange(value);
+          }}
+        >
+          <SelectTrigger
+            id={id}
+            className="min-w-0 flex-1"
+            aria-label={props.label}
+            data-testid={props.testId}
+          >
+            <SelectValue>{props.shown}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup alignItemWithTrigger={false}>
+            {props.items.map((item) => (
+              <SelectItem key={item.value} value={item.value}>
+                {item.label}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+        {props.action}
+      </div>
     </div>
   );
 }
 
-/** The voice, the Dot thread's model, its reasoning effort and its speed (the Codex service tier). */
+/** What the window sets on the Dot; an absent field is the default. */
+interface VoiceDraft {
+  readonly voice: string | undefined;
+  readonly model: string | undefined;
+  readonly serviceTier: string | undefined;
+}
+
+/** The voice and its preview, the Dot thread's model and its speed (the Codex service tier). */
 function VoiceSettings(props: {
   readonly environmentId: EnvironmentId;
+  readonly dotId: Dot["id"] | null;
   readonly options: DotVoiceOptions;
-  readonly voice: string | undefined;
-  readonly selection: ModelSelection;
-  readonly onVoiceChange: (voice: string) => void;
-  readonly onSelectionChange: (selection: ModelSelection) => void;
+  readonly draft: VoiceDraft;
+  readonly onChange: (draft: VoiceDraft) => void;
+  readonly onPreviewError: (message: string | null) => void;
 }) {
   const gt = useGT();
   const providers = useEnvironmentProviders().get(props.environmentId) ?? [];
-  const { models, effort, speed } = modelChoices(providers, props.selection);
-  const choices = (descriptor: SelectDescriptor | null) =>
-    descriptor === null
-      ? []
-      : selectableProviderOptionChoices(descriptor).map((option) => ({
-          value: option.id,
-          label: option.label,
-        }));
-  const shownChoice = (descriptor: SelectDescriptor | null) => {
-    const value = getDescriptorStringValue(descriptor, props.selection);
-    return {
-      value,
-      label: descriptor?.options.find((option) => option.id === value)?.label ?? "",
-    };
+  const [previewing, setPreviewing] = useState(false);
+  const fallback = props.options.modelSelection;
+  const { draft } = props;
+  const defaults = modelChoices(providers, fallback);
+  const { models, speed } = modelChoices(providers, {
+    instanceId: fallback.instanceId,
+    model: draft.model ?? fallback.model,
+    options:
+      draft.serviceTier === undefined ? [] : [{ id: "serviceTier", value: draft.serviceTier }],
+  });
+  const defaultLabel = gt("Default", { $context: "marks the default option" });
+  const nameOf = (slug: string) => models.find((model) => model.slug === slug)?.name ?? slug;
+  const tierOptions = speed === null ? [] : selectableProviderOptionChoices(speed);
+  const defaultTier =
+    defaults.speed?.options.find((option) => option.isDefault === true)?.label ?? null;
+  const defaultOf = (value: string | null) =>
+    value === null ? defaultLabel : gt("Default ({value})", { value });
+  const pick = (value: string) => (value === DEFAULT_ITEM ? undefined : value);
+
+  // Closing the editor stops the voice: its audio and its connection.
+  const previewStop = useRef<AbortController | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cleanup only: unmounting the editor aborts a playing preview, which holds a peer connection and audio
+  useEffect(() => () => previewStop.current?.abort(), []);
+
+  const preview = () => {
+    setPreviewing(true);
+    props.onPreviewError(null);
+    const stop = new AbortController();
+    previewStop.current = stop;
+    void playDotVoicePreview(
+      props.environmentId,
+      props.dotId,
+      draft.voice ?? null,
+      stop.signal,
+    ).then(
+      () => setPreviewing(false),
+      (error: unknown) => {
+        setPreviewing(false);
+        props.onPreviewError(thrownErrorMessage(error) ?? gt("The voice could not be played."));
+      },
+    );
   };
-  const shownEffort = shownChoice(effort);
-  const shownSpeed = shownChoice(speed);
+
   return (
-    <div className="grid gap-4 sm:grid-cols-2">
-      <SettingSelect
-        label={gt("Voice", { $context: "the voice a Dot speaks with" })}
-        value={props.voice ?? null}
-        shown={props.voice ?? gt("Default", { $context: "marks the default option" })}
-        items={props.options.voices.map((voice) => ({ value: voice, label: voice }))}
-        testId="dot-editor-voice"
-        onChange={props.onVoiceChange}
-      />
-      <SettingSelect
-        label={gt("Background model")}
-        value={props.selection.model}
-        shown={
-          models.find((model) => model.slug === props.selection.model)?.name ??
-          props.selection.model
-        }
-        items={models.map((model) => ({ value: model.slug, label: model.name }))}
-        testId="dot-editor-model"
-        // Another model offers its own levels and tiers, so the options start from its defaults.
-        onChange={(model) => props.onSelectionChange({ ...props.selection, model, options: [] })}
-      />
-      <SettingSelect
-        label={gt("Reasoning effort")}
-        value={shownEffort.value}
-        shown={shownEffort.label}
-        items={choices(effort)}
-        testId="dot-editor-effort"
-        onChange={(value) =>
-          props.onSelectionChange(setOption(props.selection, "reasoningEffort", value))
-        }
-      />
-      <SettingSelect
-        label={gt("Speed")}
-        value={shownSpeed.value}
-        shown={shownSpeed.label}
-        items={choices(speed)}
-        testId="dot-editor-speed"
-        onChange={(value) =>
-          props.onSelectionChange(setOption(props.selection, "serviceTier", value))
-        }
+    <div className="grid gap-4">
+      <div className="grid gap-4 sm:grid-cols-2">
+        <SettingSelect
+          label={gt("Voice", { $context: "the voice a Dot speaks with" })}
+          value={draft.voice ?? DEFAULT_ITEM}
+          shown={draft.voice ?? defaultLabel}
+          items={[
+            { value: DEFAULT_ITEM, label: defaultLabel },
+            ...props.options.voices.map((voice) => ({ value: voice, label: voice })),
+          ]}
+          testId="dot-editor-voice"
+          onChange={(value) => props.onChange({ ...draft, voice: pick(value) })}
+          action={
+            <Button
+              variant="outline"
+              size="icon"
+              aria-label={gt("Play this voice")}
+              data-testid="dot-editor-voice-preview"
+              disabled={previewing}
+              onClick={preview}
+            >
+              <PlayIcon />
+            </Button>
+          }
+        />
+        <SettingSelect
+          label={gt("Background model")}
+          value={draft.model ?? DEFAULT_ITEM}
+          shown={
+            draft.model === undefined ? defaultOf(nameOf(fallback.model)) : nameOf(draft.model)
+          }
+          items={[
+            { value: DEFAULT_ITEM, label: defaultOf(nameOf(fallback.model)) },
+            ...models.map((model) => ({ value: model.slug, label: model.name })),
+          ]}
+          testId="dot-editor-model"
+          // Another model offers its own tiers, so the speed returns to the default.
+          onChange={(value) =>
+            props.onChange({ ...draft, model: pick(value), serviceTier: undefined })
+          }
+        />
+        <SettingSelect
+          label={gt("Speed")}
+          value={draft.serviceTier ?? DEFAULT_ITEM}
+          shown={
+            draft.serviceTier === undefined
+              ? defaultOf(defaultTier)
+              : (tierOptions.find((option) => option.id === draft.serviceTier)?.label ??
+                draft.serviceTier)
+          }
+          items={[
+            { value: DEFAULT_ITEM, label: defaultOf(defaultTier) },
+            ...tierOptions
+              .filter((option) => option.isDefault !== true)
+              .map((option) => ({ value: option.id, label: option.label })),
+          ]}
+          testId="dot-editor-speed"
+          onChange={(value) => props.onChange({ ...draft, serviceTier: pick(value) })}
+        />
+      </div>
+      <p className="text-muted-foreground text-sm" data-testid="dot-editor-effort-note">
+        <T>Reasoning effort is picked automatically for each request, from what it asks.</T>
+      </p>
+    </div>
+  );
+}
+
+/** The languages the owner speaks with the Dot: typed, Enter makes a chip, × removes it. */
+function LanguageChips(props: {
+  readonly languages: ReadonlyArray<string>;
+  readonly onChange: (languages: ReadonlyArray<string>) => void;
+}) {
+  const gt = useGT();
+  const id = useId();
+  const [typed, setTyped] = useState("");
+  const add = () => {
+    const language = typed.trim();
+    if (language === "") return;
+    const key = language.toLowerCase();
+    if (!props.languages.some((known) => known.toLowerCase() === key)) {
+      props.onChange([...props.languages, language]);
+    }
+    setTyped("");
+  };
+  return (
+    <div className="grid gap-2">
+      <Label htmlFor={id}>
+        <T>Languages</T>
+      </Label>
+      {props.languages.length === 0 ? null : (
+        <ul className="flex flex-wrap gap-1.5" data-testid="dot-editor-languages">
+          {props.languages.map((language) => (
+            <li
+              key={language}
+              className="inline-flex items-center gap-1 rounded-full border bg-muted py-0.5 ps-2.5 pe-1 text-sm"
+            >
+              {language}
+              <button
+                type="button"
+                className="inline-flex size-5 items-center justify-center rounded-full text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                aria-label={gt("Remove {language}", { language })}
+                onClick={() => {
+                  props.onChange(props.languages.filter((known) => known !== language));
+                  // The button unmounts with its chip; keep focus in the editor, not on the dialog.
+                  document.getElementById(id)?.focus();
+                }}
+              >
+                <XIcon className="size-3.5" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <Input
+        id={id}
+        value={typed}
+        maxLength={DOT_LANGUAGE_MAX_LENGTH}
+        disabled={props.languages.length >= DOT_LANGUAGES_MAX}
+        placeholder={gt("Type a language, then Enter")}
+        data-testid="dot-editor-language-input"
+        onChange={(event) => setTyped(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter") return;
+          event.preventDefault();
+          add();
+        }}
       />
     </div>
   );
 }
 
-/** The voice, and the model, effort and tier the window shows, as the Dot's settings to save. */
-function voiceSettingsFrom(
-  providers: ReadonlyArray<ServerProvider>,
-  voice: string | undefined,
-  selection: ModelSelection,
-): DotVoiceSettings {
-  const choices = modelChoices(providers, selection);
-  const effort = getDescriptorStringValue(choices.effort, selection);
-  const tier = getDescriptorStringValue(choices.speed, selection);
+/** The voice settings the window saves: only what the owner set; the rest stays the default. */
+function voiceSettingsFrom(draft: VoiceDraft): DotVoiceSettings {
   return {
-    ...(voice === undefined ? {} : { voice }),
-    model: selection.model,
-    ...(effort === null ? {} : { reasoningEffort: effort }),
-    ...(tier === null ? {} : { serviceTier: tier }),
+    ...(draft.voice === undefined ? {} : { voice: draft.voice }),
+    ...(draft.model === undefined ? {} : { model: draft.model }),
+    ...(draft.serviceTier === undefined ? {} : { serviceTier: draft.serviceTier }),
   };
 }
 
@@ -230,13 +344,21 @@ function DotEditorForm(props: {
   const [look, setLook] = useState(props.target.look);
   const [name, setName] = useState(dot?.name ?? "");
   const [personality, setPersonality] = useState(dot?.personality ?? "");
-  const [voice, setVoice] = useState(dot?.voice.voice);
-  const [picked, setPicked] = useState<ModelSelection | null>(null);
+  const [languages, setLanguages] = useState<ReadonlyArray<string>>(dot?.languages ?? []);
+  const [draft, setDraft] = useState<VoiceDraft>({
+    voice: dot?.voice.voice,
+    model: dot?.voice.model,
+    serviceTier: dot?.voice.serviceTier,
+  });
+  const [deleting, setDeleting] = useState(false);
   const { busy, setBusy } = props;
   const [error, setError] = useState<string | null>(null);
-  const providers = useEnvironmentProviders().get(props.environmentId) ?? [];
   const [options, setOptions] = useState<DotVoiceOptions | null>(null);
   const [optionsError, setOptionsError] = useState<string | null>(null);
+  const dots = AsyncResult.getOrElse(
+    useAtomValue(dotList({ environmentId: props.environmentId, input: {} })),
+    () => [],
+  );
   const dotId = dot?.id ?? null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the server once per opening for the voices Codex lists and the model the Dot runs with
   useEffect(() => {
@@ -253,17 +375,36 @@ function DotEditorForm(props: {
     });
     return () => abort.abort();
   }, [props.environmentId, dotId]);
-  const selection = picked ?? options?.modelSelection ?? null;
-  const canSave =
-    !busy && selection !== null && name.trim().length > 0 && orbLookProblems(look).length === 0;
+  const canSave = !busy && options !== null && orbLookProblems(look).length === 0;
+
+  /** Why the name cannot be saved, or null: trimmed, 1 to 32 characters, unique ignoring case. */
+  const nameProblem = (trimmed: string) => {
+    if (trimmed === "") return gt("Give the Dot a name.");
+    if (trimmed.length > DOT_NAME_MAX_LENGTH) {
+      return gt("A name has at most {max} characters.", { max: DOT_NAME_MAX_LENGTH });
+    }
+    const key = trimmed.toLowerCase();
+    const other = dots.find(
+      (candidate) => candidate.id !== dotId && candidate.name.toLowerCase() === key,
+    );
+    return other === undefined
+      ? null
+      : gt('Another Dot is named "{name}". Names are unique, ignoring case.', { name: other.name });
+  };
 
   const save = async () => {
-    if (selection === null) return;
+    const trimmed = name.trim();
+    const problem = nameProblem(trimmed);
+    if (problem !== null) {
+      setError(problem);
+      return;
+    }
     const settings = {
-      name: name.trim(),
+      name: trimmed,
       look,
       personality,
-      voice: voiceSettingsFrom(providers, voice, selection),
+      voice: voiceSettingsFrom(draft),
+      ...(languages.length === 0 ? {} : { languages }),
     };
     setBusy(true);
     setError(null);
@@ -289,23 +430,15 @@ function DotEditorForm(props: {
     props.onDone();
   };
 
-  const remove = async () => {
+  const remove = async (keep: DotDeleteInput["keep"]) => {
     if (dot === null) return;
-    const confirmed = await settlePromise(() =>
-      ensureLocalApi().dialogs.confirm(
-        gt('Delete the Dot "{name}"?\nIts thread is archived, so its history stays.', {
-          name: dot.name,
-        }),
-        { variant: "destructive" },
-      ),
-    );
-    if (confirmed._tag === "Failure" || !confirmed.value) return;
+    setDeleting(false);
     setBusy(true);
     setError(null);
     const result = await runAtomCommand(
       appAtomRegistry,
       dotDelete,
-      { environmentId: props.environmentId, input: { dotId: dot.id } },
+      { environmentId: props.environmentId, input: { dotId: dot.id, keep } },
       { reportFailure: false },
     );
     setBusy(false);
@@ -360,14 +493,15 @@ function DotEditorForm(props: {
               onChange={(event) => setPersonality(event.currentTarget.value)}
             />
           </div>
-          {options !== null && selection !== null ? (
+          <LanguageChips languages={languages} onChange={setLanguages} />
+          {options !== null ? (
             <VoiceSettings
               environmentId={props.environmentId}
+              dotId={dotId}
               options={options}
-              voice={voice}
-              selection={selection}
-              onVoiceChange={setVoice}
-              onSelectionChange={setPicked}
+              draft={draft}
+              onChange={setDraft}
+              onPreviewError={setError}
             />
           ) : optionsError !== null ? (
             <p role="alert" className="text-destructive-foreground text-sm">
@@ -379,7 +513,11 @@ function DotEditorForm(props: {
             </p>
           )}
           {error === null ? null : (
-            <p role="alert" className="text-destructive-foreground text-sm">
+            <p
+              role="alert"
+              className="text-destructive-foreground text-sm"
+              data-testid="dot-editor-error"
+            >
               {error}
             </p>
           )}
@@ -392,7 +530,7 @@ function DotEditorForm(props: {
             className="sm:me-auto"
             disabled={busy}
             data-testid="dot-editor-delete"
-            onClick={() => void remove()}
+            onClick={() => setDeleting(true)}
           >
             <T>Delete</T>
           </Button>
@@ -404,13 +542,49 @@ function DotEditorForm(props: {
           <T>Save</T>
         </Button>
       </DialogFooter>
+      {dot === null ? null : (
+        <AlertDialog open={deleting} onOpenChange={setDeleting}>
+          <AlertDialogPopup data-testid="dot-delete-dialog">
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {gt('Delete the Dot "{name}"?', { name: dot.name })}
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                <T>
+                  Keep its thread archived and hidden, so its history stays, or delete its project
+                  and threads for good. A call with it ends first.
+                </T>
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogClose render={<Button variant="ghost" />}>
+                <T>Cancel</T>
+              </AlertDialogClose>
+              <Button
+                variant="outline"
+                data-testid="dot-delete-keep"
+                onClick={() => void remove("archive")}
+              >
+                <T>Keep it archived</T>
+              </Button>
+              <Button
+                variant="destructive"
+                data-testid="dot-delete-everything"
+                onClick={() => void remove("everything")}
+              >
+                <T>Delete everything</T>
+              </Button>
+            </AlertDialogFooter>
+          </AlertDialogPopup>
+        </AlertDialog>
+      )}
     </>
   );
 }
 
 /**
- * The create and edit window of a Dot: its look, name, personality and voice settings. Nothing
- * is saved until Save; Cancel and closing drop the draft.
+ * The create and edit window of a Dot: its look, name, personality, languages and voice
+ * settings. Nothing is saved until Save; Cancel and closing drop the draft.
  */
 export function DotEditorDialog(props: {
   readonly environmentId: EnvironmentId;

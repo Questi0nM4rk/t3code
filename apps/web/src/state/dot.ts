@@ -86,6 +86,12 @@ export const dotVoiceOptions = createEnvironmentRpcCommand(connectionAtomRuntime
   tag: WS_METHODS.dotVoiceOptions,
 });
 
+/** A short realtime session that says one sentence in a voice, then closes itself. */
+export const dotVoicePreview = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:dot:voice-preview",
+  tag: WS_METHODS.dotVoicePreview,
+});
+
 export const dotEnsure = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "environment-data:dot:ensure",
   tag: WS_METHODS.dotEnsure,
@@ -107,6 +113,17 @@ export const dotCallView = createEnvironmentRpcSubscriptionAtomFamily(connection
   tag: WS_METHODS.dotCallEvents,
   idleTtlMs: 0,
   transform: (events) => events.pipe(Stream.scan(() => EMPTY_DOT_CALL_VIEW, reduceDotCallView)),
+});
+
+/** The one Active Dot the server holds for every window, again on every change. */
+export const dotActive = createEnvironmentRpcSubscriptionAtomFamily(connectionAtomRuntime, {
+  label: "environment-data:dot:active",
+  tag: WS_METHODS.dotActive,
+});
+
+export const dotSetActive = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:dot:set-active",
+  tag: WS_METHODS.dotSetActive,
 });
 
 /** The rings that wait for the owner: the whole list, again on every change. */

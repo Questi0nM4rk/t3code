@@ -1,4 +1,4 @@
-import { type DotCallEvent, type DotCallSessionId, DotError } from "@t3tools/contracts";
+import { type DotCallEvent, type DotCallSessionId, DotError, type DotId } from "@t3tools/contracts";
 import type * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -15,6 +15,8 @@ const STILL_WORKING_AFTER = "8 seconds";
 
 export interface DotCall {
   readonly sessionId: DotCallSessionId;
+  /** The Dot called. */
+  readonly dotId: DotId;
   /**
    * Ends the call as the voice's `hang_up` does, only when the owner's last spoken words end it
    * (`not-asked` otherwise). The first end of a call wins: `already-ending` when an end was
@@ -47,6 +49,14 @@ export const makeDotCalls = Effect.sync(() => {
       Effect.suspend(() => {
         const call = current;
         if (call === null || call.sessionId !== sessionId) return Effect.void;
+        current = null;
+        return close(call);
+      }),
+    /** Ends the call to this Dot, if one runs. */
+    stopDot: (dotId: DotId) =>
+      Effect.suspend(() => {
+        const call = current;
+        if (call === null || call.dotId !== dotId) return Effect.void;
         current = null;
         return close(call);
       }),

@@ -8,8 +8,10 @@ import {
   createContext,
   type ReactNode,
   use,
+  useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { cn } from "~/lib/utils";
 import { useNativeTitlebarHeight } from "~/lib/windowControlsOverlay";
@@ -41,6 +43,52 @@ function renderRetainedPopup(props: ComponentProps<"div">, state: { open: boolea
       <RetainedWhileClosed open={state.open}>{props.children}</RetainedWhileClosed>
     </div>
   );
+}
+
+// How many dialogs are open; what lies outside them is covered.
+let openDialogs = 0;
+const coverListeners = new Set<() => void>();
+const setOpenDialogs = (next: number) => {
+  openDialogs = next;
+  for (const listener of coverListeners) listener();
+};
+const subscribeCover = (listener: () => void) => {
+  coverListeners.add(listener);
+  return () => coverListeners.delete(listener);
+};
+
+/** Counts its modal as open while `open`; it sits inside the modal's backdrop. */
+function DialogCoverMark({ open }: { open: boolean }) {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the open-modal count is shared outside React; the backdrop's open state is the modal's
+  useEffect(() => {
+    if (!open) return;
+    setOpenDialogs(openDialogs + 1);
+    return () => setOpenDialogs(openDialogs - 1);
+  }, [open]);
+  return null;
+}
+
+/** A modal's backdrop that counts the modal as open: every modal with a backdrop covers the page. */
+function renderCoveringBackdrop(props: ComponentProps<"div">, state: { open: boolean }) {
+  return (
+    <div {...props}>
+      <DialogCoverMark open={state.open} />
+    </div>
+  );
+}
+
+/** True inside a dialog's popup, which no dialog covers. */
+const InsideDialogContext = createContext(false);
+
+/** Whether an open dialog covers this place: true anywhere outside every open dialog's popup. */
+function useDialogCovers(): boolean {
+  const inside = use(InsideDialogContext);
+  const open = useSyncExternalStore(
+    subscribeCover,
+    () => openDialogs > 0,
+    () => false,
+  );
+  return open && !inside;
 }
 
 function Dialog<Payload>(props: DialogPrimitive.Root.Props<Payload>) {
@@ -88,6 +136,7 @@ function DialogBackdrop({
         className,
       )}
       data-slot="dialog-backdrop"
+      render={renderCoveringBackdrop}
       {...props}
     />
   );
@@ -173,7 +222,7 @@ function DialogPopup({
             : undefined
         }
       >
-        {popup}
+        <InsideDialogContext value>{popup}</InsideDialogContext>
       </DialogViewport>
     </DialogPortal>
   );
@@ -262,7 +311,10 @@ function DialogPanel({
 
 export {
   ControlledOpenContext,
+  InsideDialogContext,
+  renderCoveringBackdrop,
   renderRetainedPopup,
+  useDialogCovers,
   Dialog,
   DialogTrigger,
   DialogPortal,
