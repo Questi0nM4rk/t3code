@@ -27,3 +27,12 @@ scripts/local/update.sh v0.1.12
 ```
 
 It fetches the tag, merges it into `local` and builds. A merge conflict stops it: resolve it, commit, and run `scripts/local/update.sh` again.
+
+## Take every upstream nightly on its own
+
+```bash
+systemctl --user link ~/Projects/t3code/scripts/local/t3code-nightly.service ~/Projects/t3code/scripts/local/t3code-nightly.timer
+systemctl --user enable --now t3code-nightly.timer
+```
+
+At 03:00, or at the next boot after a missed night, `scripts/local/nightly.sh` merges the newest upstream tag into `local` in the worktree `.claude/worktrees/nightly-upstream` and runs `update.sh`. A conflict or a failed build goes to a Claude Sonnet agent, capped at $15. When everything passes, restarting T3 Code starts the new version. When it does not, the current build and `local` stay as they were, and the worktree keeps the unfinished merge for you. Later nights skip until you remove that worktree. `journalctl --user -u t3code-nightly` shows what happened. The job skips a night when the main checkout is not a clean `local`.

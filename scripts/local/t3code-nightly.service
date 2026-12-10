@@ -1,0 +1,7 @@
+[Unit]
+Description=Merge the newest upstream T3 Code tag into local and build it
+
+[Service]
+Type=oneshot
+ExecStart=%h/Projects/t3code/scripts/local/nightly.sh
+TimeoutStartSec=4h
