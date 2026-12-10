@@ -2,7 +2,11 @@ export async function requestMicrophone(
   microphoneId: string,
   signal?: AbortSignal,
 ): Promise<MediaStream> {
-  const constraints = { audio: microphoneId ? { deviceId: { exact: microphoneId } } : true };
+  // Chromium's gain control lowers the OS input volume and leaves it lowered (measured: 100% to 82%).
+  const noGainControl = { autoGainControl: false };
+  const constraints = {
+    audio: microphoneId ? { ...noGainControl, deviceId: { exact: microphoneId } } : noGainControl,
+  };
   const open = async () => {
     let stream: MediaStream;
     try {
@@ -12,7 +16,7 @@ export async function requestMicrophone(
       if (!microphoneId || (name !== "OverconstrainedError" && name !== "NotFoundError"))
         throw error;
       signal?.throwIfAborted();
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: noGainControl });
     }
     if (signal?.aborted) {
       stream.getTracks().forEach((track) => track.stop());

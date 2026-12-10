@@ -34,7 +34,10 @@ it.each(["NotFoundError", "NotReadableError"])(
     const restartAudioService = vi.fn().mockResolvedValue(true);
     using _env = setup({ getUserMedia, restartAudioService });
     expect(await requestMicrophone("")).toBe(stream);
-    expect(getUserMedia.mock.calls).toEqual([[{ audio: true }], [{ audio: true }]]);
+    expect(getUserMedia.mock.calls).toEqual([
+      [{ audio: { autoGainControl: false } }],
+      [{ audio: { autoGainControl: false } }],
+    ]);
     expect(restartAudioService).toHaveBeenCalledOnce();
   },
 );
@@ -74,10 +77,10 @@ it("keeps the system-default fallback across one Linux audio recovery", async ()
   using _env = setup({ getUserMedia, restartAudioService });
   expect(await requestMicrophone("missing-mic")).toBe(stream);
   expect(getUserMedia.mock.calls).toEqual([
-    [{ audio: { deviceId: { exact: "missing-mic" } } }],
-    [{ audio: true }],
-    [{ audio: { deviceId: { exact: "missing-mic" } } }],
-    [{ audio: true }],
+    [{ audio: { autoGainControl: false, deviceId: { exact: "missing-mic" } } }],
+    [{ audio: { autoGainControl: false } }],
+    [{ audio: { autoGainControl: false, deviceId: { exact: "missing-mic" } } }],
+    [{ audio: { autoGainControl: false } }],
   ]);
   expect(restartAudioService).toHaveBeenCalledOnce();
 });
