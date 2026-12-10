@@ -36,3 +36,5 @@ systemctl --user enable --now t3code-nightly.timer
 ```
 
 At 03:00, or at the next boot after a missed night, `scripts/local/nightly.sh` merges the newest upstream tag into `local` in the worktree `.claude/worktrees/nightly-upstream` and runs `update.sh`. A conflict or a failed build goes to a Claude Sonnet agent, capped at $15. When everything passes, restarting T3 Code starts the new version. When it does not, the current build and `local` stay as they were, and the worktree keeps the unfinished merge for you. Later nights skip until you remove that worktree. `journalctl --user -u t3code-nightly` shows what happened. The job skips a night when the main checkout is not a clean `local`.
+
+A normal Claude sign-in expires within days, so the agent needs a long-lived token: run `claude setup-token` and put `CLAUDE_CODE_OAUTH_TOKEN=<token>` in `~/.config/t3code-local/nightly.env` (mode 600).

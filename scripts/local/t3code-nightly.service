@@ -5,3 +5,5 @@ Description=Merge the newest upstream T3 Code tag into local and build it
 Type=oneshot
 ExecStart=%h/Projects/t3code/scripts/local/nightly.sh
 TimeoutStartSec=4h
+# CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`; a normal sign-in expires within days.
+EnvironmentFile=-%h/.config/t3code-local/nightly.env
