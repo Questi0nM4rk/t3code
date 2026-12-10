@@ -321,7 +321,12 @@ async function startDotCall(
 
   let micStream: MediaStream | null;
   try {
-    micStream = keepForAttempt(attempt, await navigator.mediaDevices.getUserMedia({ audio: true }));
+    // Chromium's gain control lowers the OS input volume while the Dot speaks (measured: 100% to
+    // 82% in 25 s), and the owner's mic stays that quiet after the call.
+    micStream = keepForAttempt(
+      attempt,
+      await navigator.mediaDevices.getUserMedia({ audio: { autoGainControl: false } }),
+    );
   } catch (error) {
     fail(error);
     return;
